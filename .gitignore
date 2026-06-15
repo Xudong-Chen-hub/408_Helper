@@ -1,0 +1,32 @@
+# Dependencies
+frontend/node_modules/
+backend/venv/
+
+# Build output
+frontend/dist/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Environment
+.env
+.env.local
+
+# IDE (ignore personal prefs, keep shared configs)
+.vscode/settings.json
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Runtime data
+backend/chroma_data/
+backend/uploads/
+backend/studio_output/
+backend/*.db
+
+# Claude
+.claude/settings.local.json

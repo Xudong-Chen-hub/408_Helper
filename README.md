@@ -65,23 +65,23 @@
 
 ### 3.2 技术选型
 
-| 层次               | 技术                                                         | 选型理由                                                                     |
-| ------------------ | ------------------------------------------------------------ | ---------------------------------------------------------------------------- |
-| **前端框架**       | Vue 3 + TypeScript (Composition API)                         | 学习曲线平缓，SFC 单文件组件直觉友好，适合三面板布局                         |
-| **前端 UI 库**     | Tailwind CSS + ShadCN UI (shadcn-vue)                        | 极简设计，源码级定制，与 NotebookLM 安静精致的视觉风格高度契合               |
-| **前端状态管理**   | Pinia                                                        | Vue 3 官方推荐，TypeScript 支持好，适合三面板间的状态共享                    |
-| **后端框架**       | Python FastAPI                                               | 异步支持好，自带 OpenAPI 文档，与 Python ML/AI 生态无缝对接                  |
-| **文档解析**       | PyMuPDF (PDF) + python-docx (Word) + 内置 (TXT)              | PyMuPDF 解析 PDF 质量高；python-docx 处理 .docx 办公文档；轻量无额外依赖     |
-| **文本分块**       | LangChain Text Splitters                                     | 提供 RecursiveCharacterTextSplitter，支持重叠分块，中英文兼容                |
-| **Embedding 模型** | OpenAI text-embedding-3-small / BAAI bge-small-zh (本地备选) | 前者精度高，后者可离线部署，按需切换                                         |
-| **向量数据库**     | ChromaDB                                                     | Python 原生，零配置启动，适合开发和小规模部署                                |
-| **LLM**            | DeepSeek V4 Pro (主) / 兼容 OpenAI 接口                      | 1M 上下文窗口，成本可控，Agent 能力优秀                                      |
-| **对话记忆**       | SQLite + 会话级上下文管理                                    | 轻量，无需额外部署；按文档隔离对话历史                                       |
-| **多模态生成**     | 音频: Edge-TTS / OpenAI TTS                                  | 文字转语音，自然度高                                                         |
-|                    | 脑图: Markmap (前端渲染)                                     | 从 Markdown 生成思维导图，纯前端方案                                         |
-|                    | PPT: python-pptx                                             | 服务端生成 .pptx 文件                                                        |
-| **联网搜索**       | Tavily Search API / DuckDuckGo                               | 补充外部知识来源                                                             |
-| **任务队列**       | Celery + Redis (可选，多模态生成异步化)                      | 音频/PPT 生成耗时较长，异步处理避免阻塞                                      |
+| 层次               | 技术                                                         | 选型理由                                                                 |
+| ------------------ | ------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| **前端框架**       | Vue 3 + TypeScript (Composition API)                         | 学习曲线平缓，SFC 单文件组件直觉友好，适合三面板布局                     |
+| **前端 UI 库**     | Tailwind CSS + ShadCN UI (shadcn-vue)                        | 极简设计，源码级定制，与 NotebookLM 安静精致的视觉风格高度契合           |
+| **前端状态管理**   | Pinia                                                        | Vue 3 官方推荐，TypeScript 支持好，适合三面板间的状态共享                |
+| **后端框架**       | Python FastAPI                                               | 异步支持好，自带 OpenAPI 文档，与 Python ML/AI 生态无缝对接              |
+| **文档解析**       | PyMuPDF (PDF) + python-docx (Word) + 内置 (TXT)              | PyMuPDF 解析 PDF 质量高；python-docx 处理 .docx 办公文档；轻量无额外依赖 |
+| **文本分块**       | LangChain Text Splitters                                     | 提供 RecursiveCharacterTextSplitter，支持重叠分块，中英文兼容            |
+| **Embedding 模型** | OpenAI text-embedding-3-small / BAAI bge-small-zh (本地备选) | 前者精度高，后者可离线部署，按需切换                                     |
+| **向量数据库**     | ChromaDB                                                     | Python 原生，零配置启动，适合开发和小规模部署                            |
+| **LLM**            | DeepSeek V4 Pro (主) / 兼容 OpenAI 接口                      | 1M 上下文窗口，成本可控，Agent 能力优秀                                  |
+| **对话记忆**       | SQLite + 会话级上下文管理                                    | 轻量，无需额外部署；按文档隔离对话历史                                   |
+| **多模态生成**     | 音频: Edge-TTS / OpenAI TTS                                  | 文字转语音，自然度高                                                     |
+|                    | 脑图: Markmap (前端渲染)                                     | 从 Markdown 生成思维导图，纯前端方案                                     |
+|                    | PPT: python-pptx                                             | 服务端生成 .pptx 文件                                                    |
+| **联网搜索**       | Tavily Search API / DuckDuckGo                               | 补充外部知识来源                                                         |
+| **任务队列**       | Celery + Redis (可选，多模态生成异步化)                      | 音频/PPT 生成耗时较长，异步处理避免阻塞                                  |
 
 ### 3.3 后端架构设计
 
@@ -322,16 +322,60 @@ studio_tasks (
 
 ### 3.6 开发阶段划分
 
-| 阶段                    | 内容                                                                  | 预计产物                       |
-| ----------------------- | --------------------------------------------------------------------- | ------------------------------ |
-| **Phase 1: 基础搭建**   | 项目脚手架（Vue3 + Vite / FastAPI）、目录初始化、依赖安装             | 前后端可启动的空框架           |
-| **Phase 2: 前端界面**   | 三面板布局、Source/Community/Studio 组件、Mock 数据交互               | 完整前端 UI 可预览（无需后端） |
-| **Phase 3: 后端基础**   | FastAPI 路由、文档上传/解析（PDF/TXT/Word）、SQLite + ChromaDB 初始化 | API 可用，Swagger 可测试       |
-| **Phase 4: 前后端联调** | 前端接入真实 API、上传进度、来源列表、对话交互                        | 前端不再依赖 Mock 数据         |
-| **Phase 5: RAG 核心**   | 文本分块、向量化、检索、LLM 生成、引用标注、流式返回                  | 核心问答功能完整可用           |
-| **Phase 6: 对话增强**   | 多轮历史管理、上下文窗口、新建/切换对话                               | 完整对话体验                   |
-| **Phase 7: 多模态输出** | 音频生成、脑图渲染、PPT 导出（仅在用户主动触发时执行）                | Studio 面板功能完整            |
-| **Phase 8: 打磨与部署** | UI 细节打磨、引用高亮、响应式适配、Docker 化部署                      | 可交付的完整系统               |
+| 阶段 | 内容 | 状态 |
+|------|------|------|
+| **Phase 1: 基础搭建** | 项目脚手架（Vue3 + Vite / FastAPI）、目录初始化、依赖安装 | ✅ 完成 |
+| **Phase 2: 前端界面** | 三面板布局、页面路由、动画转场、Mock 数据交互 | ✅ 完成 |
+| **Phase 3: 后端基础** | FastAPI 路由、文档上传/解析（PDF/TXT/Word）、SQLite + ChromaDB 初始化 | 🔜 进行中 |
+| **Phase 4: 前后端联调** | 前端接入真实 API、上传进度、来源列表、对话交互 | ⏳ 待开始 |
+| **Phase 5: RAG 核心** | 文本分块、向量化、检索、LLM 生成、引用标注、流式返回 | ⏳ 待开始 |
+| **Phase 6: 对话增强** | 多轮历史管理、上下文窗口、新建/切换对话 | ⏳ 待开始 |
+| **Phase 7: 多模态输出** | 音频生成、脑图渲染、PPT 导出 | ⏳ 待开始 |
+| **Phase 8: 打磨与部署** | UI 细节打磨、引用高亮、响应式适配、Docker 化部署 | ⏳ 待开始 |
+
+#### Phase 1-2 已完成内容
+
+**前端项目结构**（Vue 3 + TypeScript + Vite + Pinia + Tailwind CSS + shadcn-vue）：
+
+```
+frontend/src/
+├── views/
+│   ├── Landing.vue            # 品牌落地页（Canvas 雨滴 + 光晕扩散转场）
+│   ├── Notes.vue              # 笔记管理（侧边栏 + 卡片网格 + 搜索 + 登录）
+│   └── Work.vue               # 核心三面板工作台（可拖拽 + 折叠 + 键盘快捷键）
+├── components/
+│   ├── SunriseOverlay.vue     # 品牌绿光晕扩散转场覆盖层
+│   ├── LoginModal.vue         # 登录弹窗（Canvas 粒子神经网动画）
+│   ├── Toast.vue              # 全局 Toast 通知
+│   ├── MarkdownRenderer.vue   # AI 回复 Markdown 渲染
+│   └── work/
+│       ├── SourcePanel.vue    # 来源管理（拖拽上传/搜索/处理进度）
+│       ├── CommunityPanel.vue # 对话交互（流式/Markdown/引用/声呐动效）
+│       ├── StudioPanel.vue    # 多模态输出（音频/脑图/PPT/队列）
+│       └── AddSourceModal.vue # 添加来源弹窗
+├── composables/
+│   └── useToast.ts            # Toast 通知 composable
+├── stores/
+│   ├── transition.ts          # 页面转场状态（光晕扩散）
+│   ├── auth.ts                # 认证状态
+│   └── prefs.ts               # 偏好设置（语言/字号）
+└── router/
+    └── index.ts               # 路由：/ → /notes → /work/:noteId
+```
+
+**已实现功能清单**：
+- 三面板可拖拽工作台（rAF 节流 + localStorage 宽度记忆 + 折叠/展开 + Ctrl+[/] 快捷键）
+- 来源管理（文件拖拽/联网搜索/搜索历史/处理进度条/类型彩色标签/三点菜单）
+- 对话交互（流式 AI 回复打字机效果 / Markdown 渲染 / 引用标签弹出原文 / 复制+重生成）
+- 多模态 Studio（三种工具卡片 / 生成队列 / 内联音频播放器 / 脑图 SVG 预览）
+- 登录弹窗（Canvas 粒子引力场 + 神经网动画，输入联动粒子加速收缩）
+- 页面转场（Landing → Notes 品牌绿光晕扩散 + 雨滴加速变绿）
+- 笔记管理（卡片 staggered 入场 / 3D tilt / 按下微反馈 / 内容预览 / 收藏+重命名+删除）
+- 暗色模式（CSS 变量全局切换）
+- Toast 通知系统
+
+前端启动命令：`cd frontend && npm run dev`
+后端启动命令：`python run.py`
 
 ### 3.7 关键技术决策说明
 
