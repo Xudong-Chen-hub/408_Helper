@@ -2,6 +2,7 @@
 import { ref, watch, inject } from 'vue'
 import AddSourceModal from './AddSourceModal.vue'
 import { useToast } from '@/composables/useToast'
+import { documentsApi } from '@/api/documents'
 
 defineProps<{ noteId: string }>()
 
@@ -78,37 +79,38 @@ const siSpeeds = [
   { v:'fast', icon:'⚡', label:'快速搜索' },
   { v:'deep', icon:'🔬', label:'深度研究' },
 ]
-function siSearch() {
+async function siSearch() {
   if (!siQuery.value.trim()) return
   const query = siQuery.value.trim()
-  // #14: Save to history
   if (!searchHistory.value.includes(query)) {
     searchHistory.value.unshift(query)
     saveSearchHistory()
   }
   const procId = Date.now().toString()
-  // #12: Simulate processing stages
   processingItems.value.push({ id: procId, name: `网页: ${query.slice(0, 25)}`, stage: '正在搜索…', progress: 20 })
-  const timer = setInterval(() => {
-    const p = processingItems.value.find(x => x.id === procId)
-    if (!p) { clearInterval(timer); return }
-    if (p.progress < 60) { p.progress += 8; p.stage = '正在提取文本…' }
-    else if (p.progress < 90) { p.progress += 3; p.stage = '正在向量化…' }
-    else {
-      p.progress = 100; p.stage = '就绪'
-      clearInterval(timer)
-      setTimeout(() => {
-        processingItems.value = processingItems.value.filter(x => x.id !== procId)
-        sources.value.unshift({
-          id: procId, name: `网页: ${query.slice(0, 25)}`, type: 'web',
-          chars: 800, addedAt: '刚刚', preview: genPreview(800, 'web'),
-        })
-        toast.success('来源添加成功')
-      }, 300)
-    }
-  }, 400)
   siQuery.value = ''
   showHistory.value = false
+
+  try {
+    const result = await documentsApi.webSearch({
+      query,
+      mode: siMode.value,
+      speed: siSpeed.value,
+    })
+    const p = processingItems.value.find(x => x.id === procId)
+    if (p) { p.progress = 100; p.stage = '就绪' }
+    setTimeout(() => {
+      processingItems.value = processingItems.value.filter(x => x.id !== procId)
+      sources.value.unshift({
+        id: result.id, name: result.title, type: 'web',
+        chars: result.content.length, addedAt: '刚刚', preview: result.content.slice(0, 80),
+      })
+      toast.success('来源添加成功')
+    }, 300)
+  } catch {
+    processingItems.value = processingItems.value.filter(x => x.id !== procId)
+    toast.error('搜索失败，请检查后端服务')
+  }
 }
 
 // #11: Panel-level drag-drop
@@ -118,56 +120,76 @@ function onPanelDrop(e: DragEvent) {
   const file = e.dataTransfer?.files?.[0]
   if (file) processUploadedFile(file)
 }
-function processUploadedFile(file: File) {
+async function processUploadedFile(file: File) {
   const ext = file.name.split('.').pop()?.toLowerCase() || ''
   const m: Record<string, Source['type']> = { pdf:'pdf', docx:'docx', doc:'docx', xlsx:'xlsx', xls:'xlsx', txt:'txt' }
   const type = m[ext] || 'txt'
-  const id = Date.now().toString()
-  processingItems.value.push({ id, name: file.name, stage: '正在解析…', progress: 10 })
-  const timer = setInterval(() => {
-    const p = processingItems.value.find(x => x.id === id)
-    if (!p) { clearInterval(timer); return }
-    if (p.progress < 50) { p.progress += 6; p.stage = '正在分块…' }
-    else if (p.progress < 90) { p.progress += 3; p.stage = '正在向量化…' }
-    else {
-      p.progress = 100; p.stage = '就绪'
-      clearInterval(timer)
-      setTimeout(() => {
-        processingItems.value = processingItems.value.filter(x => x.id !== id)
-        sources.value.unshift({
-          id, name: file.name, type,
-          chars: Math.floor(file.size * 0.3), addedAt: '刚刚',
-          preview: genPreview(Math.floor(file.size * 0.3), type),
-        })
-        toast.success(`${file.name} 已就绪`)
-      }, 300)
-    }
-  }, 400)
+  const procId = Date.now().toString()
+  processingItems.value.push({ id: procId, name: file.name, stage: '正在上传…', progress: 10 })
+
+  try {
+    // Simulate progress during upload
+    const progressTimer = setInterval(() => {
+      const p = processingItems.value.find(x => x.id === procId)
+      if (!p) { clearInterval(progressTimer); return }
+      if (p.progress < 70) { p.progress += 5; p.stage = '正在上传…' }
+      else if (p.progress < 90) { p.progress += 2; p.stage = '正在解析…' }
+    }, 200)
+
+    const doc = await documentsApi.upload(file)
+    clearInterval(progressTimer)
+
+    const p = processingItems.value.find(x => x.id === procId)
+    if (p) { p.progress = 100; p.stage = '就绪' }
+
+    setTimeout(() => {
+      processingItems.value = processingItems.value.filter(x => x.id !== procId)
+      sources.value.unshift({
+        id: doc.id, name: doc.filename, type,
+        chars: doc.chunk_count * 500, addedAt: '刚刚',
+        preview: `状态: ${doc.status} · 分块: ${doc.chunk_count}`,
+      })
+      toast.success(`${file.name} 上传成功`)
+    }, 300)
+  } catch {
+    processingItems.value = processingItems.value.filter(x => x.id !== procId)
+    toast.error(`${file.name} 上传失败`)
+  }
 }
 
 function addSource(s: { id: string; name: string; type: Source['type']; chars: number }) {
-  const id = Date.now().toString()
-  processingItems.value.push({ id, name: s.name, stage: '正在解析…', progress: 10 })
-  const timer = setInterval(() => {
-    const p = processingItems.value.find(x => x.id === id)
-    if (!p) { clearInterval(timer); return }
-    if (p.progress < 50) { p.progress += 6; p.stage = '正在分块…' }
-    else if (p.progress < 90) { p.progress += 3; p.stage = '正在向量化…' }
-    else {
-      p.progress = 100; p.stage = '就绪'
-      clearInterval(timer)
-      setTimeout(() => {
-        processingItems.value = processingItems.value.filter(x => x.id !== id)
-        sources.value.unshift({
-          id, name: s.name, type: s.type,
-          chars: s.chars, addedAt: '刚刚',
-          preview: genPreview(s.chars, s.type),
-        })
-        toast.success(`${s.name} 已就绪`)
-      }, 300)
-    }
-  })
+  const procId = Date.now().toString()
+  processingItems.value.push({ id: procId, name: s.name, stage: '正在添加…', progress: 20 })
   showAddModal.value = false
+
+  // If it's a manual text, call the text source API
+  if (s.type === 'manual') {
+    documentsApi.addText({ title: s.name, content: s.name })
+      .then(result => {
+        const p = processingItems.value.find(x => x.id === procId)
+        if (p) { p.progress = 100; p.stage = '就绪' }
+        setTimeout(() => {
+          processingItems.value = processingItems.value.filter(x => x.id !== procId)
+          sources.value.unshift({
+            id: result.id, name: result.title, type: 'manual',
+            chars: result.content.length, addedAt: '刚刚',
+            preview: result.content.slice(0, 80),
+          })
+          toast.success('文本来源已添加')
+        }, 300)
+      })
+      .catch(() => {
+        processingItems.value = processingItems.value.filter(x => x.id !== procId)
+        // Fallback to local
+        sources.value.unshift({ ...s, addedAt: '刚刚', preview: genPreview(s.chars, s.type) })
+        toast.success(`${s.name} 已添加 (本地)`)
+      })
+  } else {
+    // File-based — already uploaded via processUploadedFile, just track
+    sources.value.unshift({ ...s, addedAt: '刚刚', preview: genPreview(s.chars, s.type) })
+    processingItems.value = processingItems.value.filter(x => x.id !== procId)
+    toast.success(`${s.name} 已添加`)
+  }
 }
 
 // #9: Select source

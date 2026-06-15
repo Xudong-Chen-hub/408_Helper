@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, nextTick } from 'vue'
+import { ref, computed, nextTick, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { usePrefsStore } from '@/stores/prefs'
+import { documentsApi, type DocRecord } from '@/api/documents'
 import LoginModal from '@/components/LoginModal.vue'
 import logoUrl from '@/assets/logo.svg'
 
@@ -15,14 +16,64 @@ const showLogin = ref(false)
 const searchQuery = ref('')
 const darkMode = ref(false)
 const activeNav = ref<'all' | 'starred' | 'settings'>('all')
+const loadingDocs = ref(false)
 
-// mock notes data — with preview snippets
-const notes = ref([
-  { id: '1', title: '项目报告', conversations: 3, updatedAt: '昨天', docType: 'pdf', starred: true, preview: '本报告详细分析了2026年Q2的项目进展情况，涵盖预算执行、里程碑达成、风险评估…' },
-  { id: '2', title: '合同法笔记', conversations: 12, updatedAt: '2小时前', docType: 'docx', starred: false, preview: '合同是平等主体之间设立、变更、终止民事权利义务关系的协议。依法成立的合同受法律保护…' },
-  { id: '3', title: '论文文献综述', conversations: 8, updatedAt: '6月5日', docType: 'txt', starred: true, preview: '近年来RAG技术在文档问答领域取得了显著进展，检索增强生成已成为企业级应用的主流方案…' },
-  { id: '4', title: '读书笔记', conversations: 5, updatedAt: '上周', docType: 'pdf', starred: false, preview: '第一章介绍了系统设计的基本原则，包括模块化、抽象、分层等核心概念的详细阐述与案例分析…' },
-])
+interface NoteItem {
+  id: string; title: string; conversations: number
+  updatedAt: string; docType: string; starred: boolean; preview: string
+}
+
+const notes = ref<NoteItem[]>([])
+
+function mapDoc(d: DocRecord): NoteItem {
+  return {
+    id: d.id,
+    title: d.filename,
+    conversations: 0,  // Phase 6 will fetch real counts
+    updatedAt: d.created_at ? fmtRelative(d.created_at) : '未知',
+    docType: d.file_type || 'txt',
+    starred: loadStarred().includes(d.id),
+    preview: `状态: ${d.status} · 分块: ${d.chunk_count} · 类型: ${d.file_type?.toUpperCase() || '未知'}`,
+  }
+}
+
+function fmtRelative(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime()
+  if (diff < 60000) return '刚刚'
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
+  if (diff < 604800000) return `${Math.floor(diff / 86400000)} 天前`
+  return new Date(iso).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })
+}
+
+function loadStarred(): string[] {
+  try { return JSON.parse(localStorage.getItem('starred-notes') || '[]') } catch { return [] }
+}
+function saveStarred(ids: string[]) {
+  localStorage.setItem('starred-notes', JSON.stringify(ids))
+}
+
+async function fetchNotes() {
+  loadingDocs.value = true
+  try {
+    const result = await documentsApi.list()
+    const starredIds = loadStarred()
+    notes.value = result.documents.map(d => ({
+      ...mapDoc(d),
+      starred: starredIds.includes(d.id),
+    }))
+  } catch {
+    // Keep local notes if backend is unreachable
+    if (notes.value.length === 0) {
+      notes.value = [
+        { id: '1', title: '项目报告', conversations: 3, updatedAt: '昨天', docType: 'pdf', starred: true, preview: '本报告详细分析了2026年Q2的项目进展情况…' },
+        { id: '2', title: '合同法笔记', conversations: 12, updatedAt: '2小时前', docType: 'docx', starred: false, preview: '合同是平等主体之间设立、变更、终止民事权利义务关系的协议…' },
+      ]
+    }
+  } finally {
+    loadingDocs.value = false
+  }
+}
 
 // P0: Pressing feedback
 const pressingCardId = ref<string | null>(null)
@@ -34,7 +85,10 @@ const renameText = ref('')
 
 function toggleStar(id: string) {
   const note = notes.value.find(n => n.id === id)
-  if (note) note.starred = !note.starred
+  if (!note) return
+  note.starred = !note.starred
+  const starredIds = notes.value.filter(n => n.starred).map(n => n.id)
+  saveStarred(starredIds)
   menuNoteId.value = null
 }
 function startRename(id: string) {
@@ -53,7 +107,8 @@ function confirmRename() {
   if (note) note.title = renameText.value.trim()
   renamingNoteId.value = null
 }
-function deleteNote(id: string) {
+async function deleteNote(id: string) {
+  try { await documentsApi.delete(id) } catch { /* ignore if backend unreachable */ }
   notes.value = notes.value.filter(n => n.id !== id)
   menuNoteId.value = null
 }
@@ -93,19 +148,25 @@ function onCardLeave(e: MouseEvent) {
   pressingCardId.value = null
 }
 
-function createNote() {
-  const id = Date.now().toString()
-  notes.value.unshift({
-    id,
-    title: '未命名的笔记',
-    conversations: 0,
-    updatedAt: '刚刚',
-    docType: 'txt',
-    starred: false,
-    preview: '',
-  })
-  goToWork(id, '未命名的笔记')
+async function createNote() {
+  // Create a tiny placeholder file to register a document
+  const blob = new Blob([''], { type: 'text/plain' })
+  const file = new File([blob], '未命名的笔记.txt', { type: 'text/plain' })
+  try {
+    const doc = await documentsApi.upload(file)
+    goToWork(doc.id, doc.filename)
+  } catch {
+    // Fallback: create local-only note if backend is down
+    const id = Date.now().toString()
+    notes.value.unshift({
+      id, title: '未命名的笔记', conversations: 0,
+      updatedAt: '刚刚', docType: 'txt', starred: false, preview: '',
+    })
+    goToWork(id, '未命名的笔记')
+  }
 }
+
+onMounted(() => { fetchNotes() })
 
 function toggleDark() {
   darkMode.value = !darkMode.value
@@ -143,23 +204,31 @@ if (savedDark === '1') {
 
         <nav class="sb-nav">
           <button class="sb-nav-item" :class="{ active: activeNav === 'all' }" @click="activeNav = 'all'">
-            <svg class="sb-nav-icon sb-icon-outline" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-            <svg class="sb-nav-icon sb-icon-filled" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 2l5 5h-5V4z"/></svg>
+            <span class="sb-nav-icon-wrap">
+              <svg class="sb-nav-icon sb-icon-outline" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              <svg class="sb-nav-icon sb-icon-filled" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 2l5 5h-5V4z"/></svg>
+            </span>
             所有笔记
           </button>
           <button class="sb-nav-item" :class="{ active: activeNav === 'starred' }" @click="activeNav = 'starred'">
-            <svg class="sb-nav-icon sb-icon-outline" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-            <svg class="sb-nav-icon sb-icon-filled" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+            <span class="sb-nav-icon-wrap">
+              <svg class="sb-nav-icon sb-icon-outline" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <svg class="sb-nav-icon sb-icon-filled" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+            </span>
             收藏
           </button>
           <button class="sb-nav-item" :class="{ active: activeNav === 'settings' }" @click="activeNav = 'settings'">
-            <svg class="sb-nav-icon sb-icon-outline" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <svg class="sb-nav-item sb-icon-filled" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4 0h.09a1.65 1.65 0 0 1 1.51 1 2 2 0 0 1-2 2 2 2 0 0 1-2-2 1.65 1.65 0 0 1 .33-1.82l.06-.06a2 2 0 0 0 0-2.83l-.06-.06A1.65 1.65 0 0 1 19.4 9h-.09A1.65 1.65 0 0 1 17.8 7.6a1.65 1.65 0 0 1 .33-1.82l.06-.06a2 2 0 0 0-2.83-2.83l-.06.06A1.65 1.65 0 0 1 13.48 2.6 1.65 1.65 0 0 1 12 1a2 2 0 0 0-2 2v.09a1.65 1.65 0 0 1-1.51 1 1.65 1.65 0 0 1-1.82-.33l-.06-.06a2 2 0 0 0-2.83 2.83l.06.06A1.65 1.65 0 0 1 4.6 9h-.09A1.65 1.65 0 0 1 3 10.52 2 2 0 0 0 5 12.52h.09a1.65 1.65 0 0 1 1.51 1 1.65 1.65 0 0 1-.33 1.82l-.06.06a2 2 0 0 0 2.83 2.83l.06-.06a1.65 1.65 0 0 1 1.82-.33 1.65 1.65 0 0 1 1 1.51V21a2 2 0 0 0 2 2 2 2 0 0 0 2-2v-.09a1.65 1.65 0 0 1 1.51-1.51z"/></svg>
+            <span class="sb-nav-icon-wrap">
+              <svg class="sb-nav-icon sb-icon-outline" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <svg class="sb-nav-icon sb-icon-filled" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4 0h.09a1.65 1.65 0 0 1 1.51 1 2 2 0 0 1-2 2 2 2 0 0 1-2-2 1.65 1.65 0 0 1 .33-1.82l.06-.06a2 2 0 0 0 0-2.83l-.06-.06A1.65 1.65 0 0 1 19.4 9h-.09A1.65 1.65 0 0 1 17.8 7.6a1.65 1.65 0 0 1 .33-1.82l.06-.06a2 2 0 0 0-2.83-2.83l-.06.06A1.65 1.65 0 0 1 13.48 2.6 1.65 1.65 0 0 1 12 1a2 2 0 0 0-2 2v.09a1.65 1.65 0 0 1-1.51 1 1.65 1.65 0 0 1-1.82-.33l-.06-.06a2 2 0 0 0-2.83 2.83l.06.06A1.65 1.65 0 0 1 4.6 9h-.09A1.65 1.65 0 0 1 3 10.52 2 2 0 0 0 5 12.52h.09a1.65 1.65 0 0 1 1.51 1 1.65 1.65 0 0 1-.33 1.82l-.06.06a2 2 0 0 0 2.83 2.83l.06-.06a1.65 1.65 0 0 1 1.82-.33 1.65 1.65 0 0 1 1 1.51V21a2 2 0 0 0 2 2 2 2 0 0 0 2-2v-.09a1.65 1.65 0 0 1 1.51-1.51z"/></svg>
+            </span>
             设置
           </button>
           <button class="sb-nav-item" @click="toggleDark" :title="darkMode ? '浅色模式' : '深色模式'">
-            <svg v-if="darkMode" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
-            <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <span class="sb-nav-icon-wrap">
+              <svg v-if="darkMode" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+              <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            </span>
             {{ darkMode ? '浅色模式' : '深色模式' }}
           </button>
         </nav>
@@ -260,6 +329,12 @@ if (savedDark === '1') {
           <h3 class="guest-title-text">{{ prefs.tr('guest.title') }}</h3>
           <p class="guest-desc-text">{{ prefs.tr('guest.desc') }}</p>
           <button class="guest-login-btn" @click="showLogin = true">{{ prefs.tr('guest.login') }}</button>
+        </div>
+
+        <!-- Loading -->
+        <div v-else-if="loadingDocs" class="notes-loading">
+          <div class="loading-spinner" />
+          <span>正在加载笔记…</span>
         </div>
 
         <!-- Logged in — empty -->
@@ -447,11 +522,21 @@ if (savedDark === '1') {
 }
 .sb-nav-item:hover { background: var(--brand-bg-hover); color: var(--brand-ink-primary); }
 .sb-nav-item.active { background: var(--brand-bg-surface); color: var(--brand-accent); font-weight: 500; }
-.sb-nav-icon { flex-shrink: 0; opacity: 0.55; transition: opacity 200ms ease-out, transform 200ms ease-out; }
-.sb-icon-filled { display: none; }
+.sb-nav-icon-wrap {
+  position: relative;
+  width: 18px; height: 18px;
+  flex-shrink: 0;
+}
+.sb-nav-icon {
+  position: absolute;
+  inset: 0;
+  opacity: 0.55;
+  transition: opacity 200ms ease-out, transform 200ms ease-out;
+}
+.sb-icon-filled { opacity: 0; }
 .sb-nav-item.active .sb-nav-icon { opacity: 1; color: var(--brand-accent); animation: iconPop 300ms ease-out; }
-.sb-nav-item.active .sb-icon-outline { display: none; }
-.sb-nav-item.active .sb-icon-filled { display: inline; }
+.sb-nav-item.active .sb-icon-outline { opacity: 0; }
+.sb-nav-item.active .sb-icon-filled { opacity: 1; }
 @keyframes iconPop {
   0% { transform: scale(0.6); }
   50% { transform: scale(1.15); }
@@ -684,10 +769,10 @@ kbd {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 80px 20px;
+  padding: 60px 20px 40px;
   text-align: center;
   position: relative;
-  min-height: calc(100vh - 80px);
+  min-height: 400px;
   overflow: hidden;
 }
 .guest-watermark {
@@ -732,18 +817,18 @@ kbd {
 }
 .guest-title-text {
   font-family: var(--brand-font-display);
-  font-size: 36px;
+  font-size: 30px;
   font-weight: 700;
   color: var(--brand-ink-primary);
-  margin: 0 0 12px;
+  margin: 0 0 10px;
   position: relative;
   z-index: 1;
   letter-spacing: -0.01em;
 }
 .guest-desc-text {
-  font-size: 16px;
+  font-size: 15px;
   color: var(--brand-ink-secondary);
-  margin: 0 0 36px;
+  margin: 0 0 24px;
   max-width: 420px;
   position: relative;
   z-index: 1;
@@ -808,6 +893,26 @@ kbd {
   transition: background 200ms ease-out;
 }
 .empty-btn:hover { background: #7DA86F; }
+
+/* Loading */
+.notes-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 120px 20px;
+  gap: 14px;
+  color: var(--brand-ink-secondary);
+  font-size: 14px;
+}
+.loading-spinner {
+  width: 32px; height: 32px;
+  border: 3px solid var(--brand-border);
+  border-top-color: var(--brand-accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { 100% { transform: rotate(360deg); } }
 
 /* Cards */
 .notes-grid {

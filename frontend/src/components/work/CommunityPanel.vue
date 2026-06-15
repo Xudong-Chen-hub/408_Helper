@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ref, nextTick, watch, inject, computed } from 'vue'
+import { ref, nextTick, watch, inject, computed, onMounted } from 'vue'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import { useToast } from '@/composables/useToast'
+import { conversationsApi, type MsgRecord } from '@/api/conversations'
 
-defineProps<{ noteId: string }>()
+const props = defineProps<{ noteId: string }>()
 
 const workStats = inject<{ sources: number; messages: number; studioFiles: number }>('workStats')
 const toast = useToast()
@@ -14,6 +15,44 @@ interface Message {
   streaming?: boolean; timestamp: number
 }
 const messages = ref<Message[]>([])
+const convId = ref<string | null>(null)
+const loadingMessages = ref(false)
+
+function parseCitations(raw: string | null): { id: string; text: string; source: string }[] | undefined {
+  if (!raw) return undefined
+  try { return JSON.parse(raw) } catch { return undefined }
+}
+
+async function loadOrCreateConversation() {
+  loadingMessages.value = true
+  try {
+    // Find existing conversations for this document
+    const list = await conversationsApi.list(props.noteId)
+    if (list.conversations.length > 0) {
+      convId.value = list.conversations[0].id
+      // Load existing messages
+      const msgList = await conversationsApi.getMessages(convId.value)
+      messages.value = msgList.messages.map((m: MsgRecord) => ({
+        id: m.id, role: m.role as 'user' | 'assistant',
+        content: m.content,
+        citations: parseCitations(m.citations),
+        timestamp: m.created_at ? new Date(m.created_at).getTime() : Date.now(),
+      }))
+    } else {
+      // Create a new conversation for this document
+      const conv = await conversationsApi.create(props.noteId)
+      convId.value = conv.id
+    }
+  } catch {
+    // Backend unreachable — use mock fallback
+    convId.value = 'local-' + props.noteId
+  } finally {
+    loadingMessages.value = false
+  }
+}
+
+onMounted(() => { loadOrCreateConversation() })
+watch(() => props.noteId, () => { loadOrCreateConversation() })
 
 // #1: sync stats
 watch(() => messages.value.length, () => {
@@ -53,41 +92,39 @@ function autoResize() {
   })
 }
 
-function send() {
+async function send() {
   const text = inputText.value.trim()
-  if (!text) return
+  if (!text || !convId.value) return
   // #23: Timestamp
   messages.value.push({ id: Date.now().toString(), role: 'user', content: text, timestamp: Date.now() })
   inputText.value = ''
   userScrolledUp.value = false
   autoResize()
 
-  // Mock streaming AI response
+  // Call real API
   const msgId = (Date.now() + 1).toString()
   streamingMsgId.value = msgId
-  const fullText = '根据合同第三章第2条，本合同有效期为**2026年1月1日至2027年12月31日**。\n\n在此期间双方应按照约定履行以下义务：\n\n1. 按时支付合同款项\n2. 遵守保密条款\n3. 按约定交付成果\n\n> ⚠️ 注意：违反合同条款可能面临违约赔偿。'
-  const citations = [
-    { id: 'c1', text: '本合同有效期为2026年1月1日至2027年12月31日。', source: '合同文件.pdf · 第3章' },
-    { id: 'c2', text: '双方应在合同期内严格遵守本协议约定的各项条款。', source: '合同文件.pdf · 第3章' },
-  ]
-
-  messages.value.push({ id: msgId, role: 'assistant', content: '', citations: undefined, streaming: true, timestamp: Date.now() })
+  messages.value.push({ id: msgId, role: 'assistant', content: '思考中…', citations: undefined, streaming: true, timestamp: Date.now() })
   scrollToBottom(true)
 
-  let i = 0
-  const streamTimer = setInterval(() => {
-    i++
+  try {
+    const result = await conversationsApi.ask(convId.value, text)
     const msg = messages.value.find(m => m.id === msgId)
-    if (!msg) { clearInterval(streamTimer); streamingMsgId.value = null; return }
-    msg.content = fullText.slice(0, i)
-    if (i >= fullText.length) {
-      msg.streaming = false
-      msg.citations = citations
-      clearInterval(streamTimer)
-      streamingMsgId.value = null
-    }
+    if (!msg) return
+    msg.content = result.answer
+    msg.streaming = false
+    msg.citations = result.citations.map(c => ({
+      id: c.chunk_id, text: c.text, source: c.source,
+    }))
+    streamingMsgId.value = null
     scrollToBottom()
-  }, 40)
+  } catch {
+    const msg = messages.value.find(m => m.id === msgId)
+    if (!msg) return
+    msg.content = '抱歉，后端服务暂时不可用。请确保 backend 已启动 (python run.py)。'
+    msg.streaming = false
+    streamingMsgId.value = null
+  }
 }
 
 // #17: Copy message

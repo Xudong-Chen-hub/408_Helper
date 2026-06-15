@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, inject, watch } from 'vue'
+import { ref, inject, watch, onMounted } from 'vue'
 import { useToast } from '@/composables/useToast'
+import { studioApi, type StudioTask } from '@/api/studio'
 
-defineProps<{ noteId: string }>()
+const props = defineProps<{ noteId: string }>()
 
 const workStats = inject<{ sources: number; messages: number; studioFiles: number }>('workStats')
 const toggleStudio = inject<() => void>('toggleStudio')
@@ -43,14 +44,37 @@ const toolMeta: Record<string, { icon: string; label: string; desc: string; grad
   },
 }
 
-function generate(type: 'audio' | 'mindmap' | 'ppt') {
+async function generate(type: 'audio' | 'mindmap' | 'ppt') {
   const id = Date.now().toString()
   queue.value.push({ type, id })
   processQueue()
 }
 
+async function fetchFiles() {
+  try {
+    const result = await studioApi.files()
+    files.value = result.tasks.map((t: StudioTask) => ({
+      id: t.id, name: namesForType(t.task_type), type: t.task_type as 'audio' | 'mindmap' | 'ppt',
+      createdAt: t.created_at ? fmtRelative(t.created_at) : '未知', status: t.status as 'done' | 'generating',
+    }))
+  } catch { /* ignore if backend down */ }
+}
+
+function namesForType(t: string): string {
+  const m: Record<string, string> = { audio: '播客概述', mindmap: '思维导图', ppt: '演示文稿' }
+  return m[t] || t
+}
+function fmtRelative(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime()
+  if (diff < 60000) return '刚刚'
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+  return `${Math.floor(diff / 3600000)} 小时前`
+}
+
+onMounted(() => { fetchFiles() })
+
 // #30: Process queue sequentially
-function processQueue() {
+async function processQueue() {
   if (activeGenId.value || queue.value.length === 0) return
   const task = queue.value.shift()!
   activeGenId.value = task.id
@@ -59,34 +83,40 @@ function processQueue() {
   const type = task.type
   const names: Record<string, string> = { audio: '播客概述', mindmap: '思维导图', ppt: '演示文稿' }
 
-  // #27: Simulate progress with realistic stages
   files.value.unshift({
     id: fileId, name: names[type], type,
     createdAt: '生成中…', status: 'generating',
     progress: 0, eta: '预计 15s',
   })
 
-  const stages = ['分析文档结构…', '提取关键内容…', type === 'audio' ? '生成播客脚本…' : type === 'mindmap' ? '构建节点关系…' : '排版幻灯片…', '渲染输出…']
+  // Simulate progress while waiting for API
+  const stages = ['分析文档结构…', '提取关键内容…', '生成输出…']
   let stageIdx = 0
   const timer = setInterval(() => {
     const f = files.value.find(x => x.id === fileId)
     if (!f) { clearInterval(timer); return }
-    if (f.progress! < 100) {
-      f.progress! += Math.random() * 8 + 3
-      if (f.progress! > 100) f.progress = 100
-      const si = Math.min(stages.length - 1, Math.floor(f.progress! / 25))
+    if (f.progress! < 90) {
+      f.progress! += Math.random() * 6 + 2
+      const si = Math.min(stages.length - 1, Math.floor(f.progress! / 30))
       if (si !== stageIdx) { stageIdx = si; f.createdAt = stages[si] }
-      f.eta = f.progress! > 90 ? '即将完成…' : `预计 ${Math.ceil((100 - f.progress!) / 7)}s`
-    } else {
-      f.status = 'done'
-      f.createdAt = '刚刚'
-      f.eta = undefined
-      clearInterval(timer)
-      activeGenId.value = null
-      toast.success(`${names[type]} 已生成`)
-      processQueue() // next in queue
     }
   }, 300)
+
+  try {
+    await studioApi.generate(type)
+    clearInterval(timer)
+    const f = files.value.find(x => x.id === fileId)
+    if (f) { f.status = 'done'; f.createdAt = '刚刚'; f.progress = 100; f.eta = undefined }
+    toast.success(`${names[type]} 已生成`)
+  } catch {
+    clearInterval(timer)
+    const f = files.value.find(x => x.id === fileId)
+    if (f) { f.status = 'done'; f.createdAt = '生成失败'; f.progress = 100; f.eta = undefined }
+    toast.error(`${names[type]} 生成失败`)
+  } finally {
+    activeGenId.value = null
+    processQueue()
+  }
 }
 
 // #28: Audio player state
