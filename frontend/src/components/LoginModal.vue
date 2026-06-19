@@ -3,7 +3,7 @@ import { ref, onMounted, onUnmounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { usePrefsStore } from '@/stores/prefs'
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; switchToRegister: [] }>()
 const auth = useAuthStore()
 const prefs = usePrefsStore()
 
@@ -27,23 +27,17 @@ function onInputActivity() {
   }, 1500)
 }
 
-function login() {
+async function login() {
   if (!email.value.trim() || !password.value.trim()) {
-    error.value = prefs.tr('login.error')
+    error.value = '请输入邮箱和密码'
     return
   }
-  auth.login(email.value, password.value)
   error.value = ''
-  emit('close')
-}
-
-function register() {
-  if (!email.value.trim() || !password.value.trim()) {
-    error.value = prefs.tr('login.error')
+  const err = await auth.login(email.value, password.value)
+  if (err) {
+    error.value = err
     return
   }
-  auth.login(email.value, password.value)
-  error.value = ''
   emit('close')
 }
 
@@ -288,7 +282,7 @@ onUnmounted(() => {
               <button class="login-btn" @click="login"><span class="login-btn-text">{{ prefs.tr('login.btn') }}</span></button>
             </div>
             <p class="login-switch">
-              {{ prefs.tr('login.switch') }}<button class="link-btn" @click="register">{{ prefs.tr('login.register') }}</button>
+              {{ prefs.tr('login.switch') }}<button class="link-btn" @click="emit('switchToRegister')">{{ prefs.tr('login.register') }}</button>
             </p>
           </div>
         </div>

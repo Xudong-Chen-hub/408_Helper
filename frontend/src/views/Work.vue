@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, nextTick, onMounted, onUnmounted, provide } from 'vue'
+import { ref, reactive, computed, nextTick, onMounted, onUnmounted, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SourcePanel from '@/components/work/SourcePanel.vue'
 import CommunityPanel from '@/components/work/CommunityPanel.vue'
@@ -8,7 +8,8 @@ import Toast from '@/components/Toast.vue'
 
 const route = useRoute()
 const router = useRouter()
-const noteId = route.params.noteId as string
+// Must be reactive — SourcePanel uploads may change the route param
+const noteId = computed(() => route.params.noteId as string)
 // Title: query param from Notes page → localStorage fallback → default
 const noteTitle = ref((route.query.title as string) || '未命名的笔记')
 const editingTitle = ref(false)
@@ -24,9 +25,9 @@ provide('toggleStudio', toggleStudio)
 // #7: Persist title — save query title, fallback to localStorage
 onMounted(() => {
   if (route.query.title) {
-    localStorage.setItem(`note-title-${noteId}`, route.query.title as string)
+    localStorage.setItem(`note-title-${noteId.value}`, route.query.title as string)
   } else {
-    const saved = localStorage.getItem(`note-title-${noteId}`)
+    const saved = localStorage.getItem(`note-title-${noteId.value}`)
     if (saved) noteTitle.value = saved
   }
 })
@@ -38,7 +39,7 @@ function startEditTitle() {
 function saveTitle() {
   editingTitle.value = false
   // #7: Persist title
-  localStorage.setItem(`note-title-${noteId}`, noteTitle.value)
+  localStorage.setItem(`note-title-${noteId.value}`, noteTitle.value)
 }
 function onTitleKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter') saveTitle()

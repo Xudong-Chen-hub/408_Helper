@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref, nextTick, watch, inject, computed, onMounted } from 'vue'
-import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
+import { marked } from 'marked'
 import { useToast } from '@/composables/useToast'
-import { conversationsApi, type MsgRecord } from '@/api/conversations'
+import { conversationsApi, type MsgRecord, type ConvRecord } from '@/api/conversations'
 
 const props = defineProps<{ noteId: string }>()
 
@@ -15,44 +15,127 @@ interface Message {
   streaming?: boolean; timestamp: number
 }
 const messages = ref<Message[]>([])
+const conversations = ref<ConvRecord[]>([])
 const convId = ref<string | null>(null)
 const loadingMessages = ref(false)
+const showConvList = ref(false)
+const renamingConvId = ref<string | null>(null)
+const renameText = ref('')
 
 function parseCitations(raw: string | null): { id: string; text: string; source: string }[] | undefined {
   if (!raw) return undefined
-  try { return JSON.parse(raw) } catch { return undefined }
+  try {
+    const arr = JSON.parse(raw)
+    if (!Array.isArray(arr)) return undefined
+    // Normalize: backend stores "chunk_id", frontend uses "id"
+    return arr.map((c: any) => ({
+      id: c.chunk_id || c.id || '',
+      text: c.text || '',
+      source: c.source || '',
+    }))
+  } catch { return undefined }
 }
 
-async function loadOrCreateConversation() {
+async function loadConversations() {
+  try {
+    const list = await conversationsApi.list(props.noteId)
+    conversations.value = list.conversations
+  } catch { /* ignore */ }
+}
+
+async function loadMessages(cid: string) {
   loadingMessages.value = true
   try {
-    // Find existing conversations for this document
-    const list = await conversationsApi.list(props.noteId)
-    if (list.conversations.length > 0) {
-      convId.value = list.conversations[0].id
-      // Load existing messages
-      const msgList = await conversationsApi.getMessages(convId.value)
-      messages.value = msgList.messages.map((m: MsgRecord) => ({
-        id: m.id, role: m.role as 'user' | 'assistant',
-        content: m.content,
-        citations: parseCitations(m.citations),
-        timestamp: m.created_at ? new Date(m.created_at).getTime() : Date.now(),
-      }))
-    } else {
-      // Create a new conversation for this document
-      const conv = await conversationsApi.create(props.noteId)
-      convId.value = conv.id
-    }
+    const msgList = await conversationsApi.getMessages(cid)
+    messages.value = msgList.messages.map((m: MsgRecord) => ({
+      id: m.id, role: m.role as 'user' | 'assistant',
+      content: m.content,
+      citations: parseCitations(m.citations),
+      timestamp: m.created_at ? new Date(m.created_at).getTime() : Date.now(),
+    }))
   } catch {
-    // Backend unreachable — use mock fallback
-    convId.value = 'local-' + props.noteId
+    messages.value = []
   } finally {
     loadingMessages.value = false
   }
 }
 
-onMounted(() => { loadOrCreateConversation() })
-watch(() => props.noteId, () => { loadOrCreateConversation() })
+async function switchConv(cid: string) {
+  convId.value = cid
+  showConvList.value = false
+  await loadMessages(cid)
+  scrollToBottom(true)
+}
+
+async function newConv() {
+  try {
+    const conv = await conversationsApi.create(props.noteId)
+    conversations.value.unshift(conv)
+    convId.value = conv.id
+    messages.value = []
+    showConvList.value = false
+  } catch {
+    toast.error('创建对话失败')
+  }
+}
+
+async function deleteConv(cid: string) {
+  if (conversations.value.length <= 1) {
+    toast.info('至少保留一个对话')
+    return
+  }
+  try {
+    await conversationsApi.delete(cid)
+    conversations.value = conversations.value.filter(c => c.id !== cid)
+    if (convId.value === cid) {
+      const next = conversations.value[0]
+      if (next) await switchConv(next.id)
+    }
+  } catch {
+    toast.error('删除对话失败')
+  }
+}
+
+function startRename(cid: string, currentTitle: string) {
+  renamingConvId.value = cid
+  renameText.value = currentTitle || ''
+  nextTick(() => {
+    const el = document.querySelector('.conv-rename-input') as HTMLInputElement
+    el?.focus()
+    el?.select()
+  })
+}
+
+async function confirmRename(cid: string) {
+  if (!renameText.value.trim()) return
+  try {
+    await conversationsApi.rename(cid, renameText.value.trim())
+    const c = conversations.value.find(x => x.id === cid)
+    if (c) c.title = renameText.value.trim()
+  } catch { /* ignore */ }
+  renamingConvId.value = null
+}
+
+async function initFirstConv() {
+  await loadConversations()
+  if (conversations.value.length > 0) {
+    convId.value = conversations.value[0].id
+    await loadMessages(conversations.value[0].id)
+    scrollToBottom(true)
+  }
+  // If no conversations exist yet, leave convId null — send() will auto-create one
+}
+
+onMounted(() => { initFirstConv() })
+watch(() => props.noteId, () => { initFirstConv() })
+
+// Close conv list on outside click
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement
+    if (!target.closest('.cp-conv-selector')) showConvList.value = false
+  })
+}
 
 // #1: sync stats
 watch(() => messages.value.length, () => {
@@ -94,36 +177,58 @@ function autoResize() {
 
 async function send() {
   const text = inputText.value.trim()
-  if (!text || !convId.value) return
-  // #23: Timestamp
+  if (!text) return
+  // Auto-create conversation if none exists
+  if (!convId.value) {
+    try {
+      const conv = await conversationsApi.create(props.noteId)
+      conversations.value.unshift(conv)
+      convId.value = conv.id
+    } catch {
+      toast.error('创建对话失败')
+      return
+    }
+  }
   messages.value.push({ id: Date.now().toString(), role: 'user', content: text, timestamp: Date.now() })
   inputText.value = ''
   userScrolledUp.value = false
   autoResize()
 
-  // Call real API
   const msgId = (Date.now() + 1).toString()
   streamingMsgId.value = msgId
-  messages.value.push({ id: msgId, role: 'assistant', content: '思考中…', citations: undefined, streaming: true, timestamp: Date.now() })
+  messages.value.push({ id: msgId, role: 'assistant', content: '', citations: undefined, streaming: true, timestamp: Date.now() })
   scrollToBottom(true)
 
   try {
-    const result = await conversationsApi.ask(convId.value, text)
-    const msg = messages.value.find(m => m.id === msgId)
-    if (!msg) return
-    msg.content = result.answer
-    msg.streaming = false
-    msg.citations = result.citations.map(c => ({
-      id: c.chunk_id, text: c.text, source: c.source,
-    }))
-    streamingMsgId.value = null
-    scrollToBottom()
+    await conversationsApi.askStream(
+      convId.value,
+      text,
+      (chunk: string) => {
+        const msg = messages.value.find(m => m.id === msgId)
+        if (!msg) return
+        msg.content += chunk
+        scrollToBottom()
+      },
+      (citations: unknown[]) => {
+        const msg = messages.value.find(m => m.id === msgId)
+        if (!msg) return
+        msg.streaming = false
+        msg.citations = (citations as Array<{ chunk_id: string; text: string; source: string }>).map(c => ({
+          id: c.chunk_id, text: c.text, source: c.source,
+        }))
+        scrollToBottom()
+      },
+    )
   } catch {
     const msg = messages.value.find(m => m.id === msgId)
     if (!msg) return
-    msg.content = '抱歉，后端服务暂时不可用。请确保 backend 已启动 (python run.py)。'
+    if (!msg.content) msg.content = '抱歉，后端服务暂时不可用。请确保 backend 已启动 (python run.py)。'
     msg.streaming = false
+  } finally {
+    // ALWAYS clear streaming state — enables next question
     streamingMsgId.value = null
+    const msg = messages.value.find(m => m.id === msgId)
+    if (msg && msg.streaming) msg.streaming = false
   }
 }
 
@@ -167,14 +272,71 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 watch(() => messages.value.length, () => scrollToBottom(true))
+
+function citeKey(msgId: string, citeId: string) {
+  return `${msgId}::${citeId}`
+}
+
+function handleCiteClick(e: MouseEvent) {
+  const citeEl = (e.target as HTMLElement).closest('.cp-inline-cite') as HTMLElement | null
+  if (!citeEl) return
+  const citeId = citeEl.getAttribute('data-cite-id')
+  const msgId = citeEl.getAttribute('data-msg-id')
+  if (!citeId || !msgId) return
+  const key = citeKey(msgId, citeId)
+  activeCitation.value = activeCitation.value === key ? null : key
+}
+
+function renderContent(msg: Message): string {
+  let html = marked(msg.content) as string
+  if (!msg.citations || msg.citations.length === 0) return html
+  html = html.replace(/\[(\d+)\]/g, (_, num: string) => {
+    const idx = parseInt(num) - 1
+    if (idx >= 0 && idx < msg.citations!.length) {
+      const c = msg.citations![idx]
+      return `<span class="cp-inline-cite" data-msg-id="${msg.id}" data-cite-id="${c.id}">[${num}]</span>`
+    }
+    return `[${num}]`
+  })
+  return html
+}
 </script>
 
 <template>
   <div class="community-panel">
-    <!-- #24: Context info bar -->
-    <div v-if="!isEmpty" class="cp-context-bar">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-      基于 {{ workStats?.sources || 0 }} 个来源回答
+    <!-- #16: Conversation selector -->
+    <div class="cp-conv-selector">
+      <div class="cp-conv-current" @click.stop="showConvList = !showConvList">
+        <span class="cp-conv-current-text">{{ conversations.find(c => c.id === convId)?.title || '新对话' }}</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"/></svg>
+      </div>
+      <div v-if="showConvList" class="cp-conv-dropdown" @click.stop>
+        <div v-for="c in conversations" :key="c.id" class="cp-conv-item" :class="{ active: c.id === convId }">
+          <div v-if="renamingConvId === c.id" class="cp-conv-rename-wrap">
+            <input
+              v-model="renameText"
+              class="conv-rename-input"
+              @keydown.enter="confirmRename(c.id)"
+              @keydown.escape="renamingConvId = null"
+              @blur="confirmRename(c.id)"
+              @click.stop
+            />
+          </div>
+          <span v-else class="cp-conv-item-title" @click="switchConv(c.id)">{{ c.title || '新对话' }}</span>
+          <div class="cp-conv-item-actions">
+            <button title="重命名" @click.stop="startRename(c.id, c.title || '')">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+            </button>
+            <button title="删除" @click.stop="deleteConv(c.id)">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+        <button class="cp-conv-new-btn" @click="newConv">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          新建对话
+        </button>
+      </div>
     </div>
 
     <!-- Empty state -->
@@ -213,35 +375,27 @@ watch(() => messages.value.length, () => scrollToBottom(true))
       <div v-for="msg in messages" :key="msg.id" class="cp-msg-wrap" :class="msg.role">
         <div class="cp-msg" :class="msg.role">
           <div class="cp-msg-bubble" :class="{ streaming: msg.streaming }">
-            <!-- #19: Markdown rendering for assistant messages -->
-            <div v-if="msg.role === 'assistant' && !msg.streaming" class="cp-msg-text">
-              <MarkdownRenderer :content="msg.content" />
-            </div>
+            <!-- Assistant: markdown + inline citations -->
+            <div
+              v-if="msg.role === 'assistant' && !msg.streaming"
+              class="cp-msg-text md-render"
+              v-html="renderContent(msg)"
+              @click="handleCiteClick"
+            ></div>
+            <!-- User / streaming: plain text -->
             <div v-else class="cp-msg-text">
               {{ msg.content }}
               <span v-if="msg.streaming" class="cp-cursor" />
-            </div>
-            <!-- Citations -->
-            <div v-if="msg.citations" class="cp-cites">
-              <button
-                v-for="(c, ci) in msg.citations"
-                :key="c.id"
-                class="cp-cite"
-                :class="{ active: activeCitation === c.id }"
-                @click="activeCitation = activeCitation === c.id ? null : c.id"
-              >
-                [{{ ci + 1 }}]
-              </button>
             </div>
           </div>
           <!-- #23: Timestamp -->
           <span class="cp-msg-time">{{ fmtTime(msg.timestamp) }}</span>
         </div>
         <!-- Citation popover -->
-        <div v-if="msg.citations" class="cp-cite-pop">
+        <div v-if="msg.citations && msg.citations.length > 0" class="cp-cite-pop">
           <div
             v-for="c in msg.citations"
-            v-show="activeCitation === c.id"
+            v-show="activeCitation === citeKey(msg.id, c.id)"
             :key="c.id"
             class="cp-cite-card"
           >
@@ -299,15 +453,92 @@ watch(() => messages.value.length, () => scrollToBottom(true))
   border-radius: var(--panel-radius);
 }
 
-/* #24: Context bar */
-.cp-context-bar {
-  display: flex; align-items: center; gap: 6px;
-  margin: 10px 24px 0;
-  padding: 8px 14px;
-  font-size: 12px; color: var(--brand-ink-secondary);
-  background: var(--brand-bg-hover);
-  border-radius: 8px;
+/* #16: Conversation selector */
+.cp-conv-selector {
+  position: relative;
+  padding: 14px 28px 0;
+  flex-shrink: 0;
+  z-index: 5;
 }
+.cp-conv-current {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--brand-border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 200ms;
+  user-select: none;
+}
+.cp-conv-current:hover { border-color: var(--brand-accent); }
+.cp-conv-current-text {
+  flex: 1;
+  font-size: 14px; font-weight: 500;
+  color: var(--brand-ink-primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cp-conv-dropdown {
+  position: absolute; top: calc(100% - 6px); left: 28px; right: 28px;
+  background: var(--brand-bg-surface);
+  border: 1px solid var(--brand-border);
+  border-radius: 10px;
+  box-shadow: 0 8px 32px rgba(27,29,26,0.08);
+  padding: 4px;
+  max-height: 280px; overflow-y: auto;
+}
+.cp-conv-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  transition: background 150ms;
+}
+.cp-conv-item:hover { background: var(--brand-bg-hover); }
+.cp-conv-item.active { background: var(--brand-bg-hover); }
+.cp-conv-item-title {
+  flex: 1;
+  font-size: 13px; color: var(--brand-ink-primary);
+  cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cp-conv-item-actions {
+  display: flex; gap: 2px;
+  opacity: 0;
+  transition: opacity 150ms;
+}
+.cp-conv-item:hover .cp-conv-item-actions { opacity: 1; }
+.cp-conv-item-actions button {
+  display: flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px;
+  border: none; border-radius: 5px;
+  background: none;
+  color: var(--brand-ink-secondary);
+  cursor: pointer;
+  transition: background 150ms, color 150ms;
+}
+.cp-conv-item-actions button:hover { background: var(--brand-bg-hover); color: var(--brand-danger); }
+.cp-conv-rename-wrap { flex: 1; }
+.conv-rename-input {
+  width: 100%;
+  font-size: 13px; font-family: var(--brand-font-body);
+  border: 1px solid var(--brand-accent);
+  border-radius: 4px; padding: 4px 6px;
+  outline: none;
+  background: var(--brand-bg-root);
+  color: var(--brand-ink-primary);
+}
+.cp-conv-new-btn {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  width: 100%; padding: 8px;
+  margin-top: 4px;
+  font-size: 13px; font-weight: 500;
+  font-family: var(--brand-font-body);
+  border: 1px dashed var(--brand-border);
+  border-radius: 6px;
+  background: none;
+  color: var(--brand-accent);
+  cursor: pointer;
+  transition: background 150ms, border-color 150ms;
+}
+.cp-conv-new-btn:hover { background: var(--brand-bg-hover); border-color: var(--brand-accent); }
 
 /* Messages container */
 .cp-messages {
@@ -401,19 +632,44 @@ watch(() => messages.value.length, () => scrollToBottom(true))
 }
 .cp-msg-act:hover { background: var(--brand-bg-hover); color: var(--brand-accent); border-color: var(--brand-accent); }
 
-/* Citations */
-.cp-cites { display: flex; gap: 6px; margin-top: 8px; }
-.cp-cite {
-  padding: 2px 8px;
-  font-size: 12px; font-weight: 600;
+/* Markdown content styles */
+.md-render { line-height: 1.75; color: var(--brand-ink-primary); }
+.md-render p { margin: 0 0 8px; }
+.md-render p:last-child { margin-bottom: 0; }
+.md-render strong { font-weight: 600; }
+.md-render ul, .md-render ol { margin: 6px 0; padding-left: 20px; }
+.md-render li { margin-bottom: 4px; }
+.md-render code { font-family: var(--brand-font-mono); font-size: 0.88em; padding: 2px 6px; border-radius: 4px; background: var(--brand-bg-hover); }
+.md-render pre { margin: 10px 0; padding: 14px 16px; border-radius: 8px; background: var(--brand-bg-hover); overflow-x: auto; }
+.md-render pre code { padding: 0; background: none; }
+.md-render blockquote { margin: 10px 0; padding: 6px 14px; border-left: 3px solid var(--brand-accent); background: var(--brand-bg-hover); border-radius: 0 6px 6px 0; color: var(--brand-ink-secondary); }
+.md-render table { border-collapse: collapse; margin: 10px 0; font-size: 0.92em; }
+.md-render th, .md-render td { padding: 8px 12px; border: 1px solid var(--brand-border); text-align: left; }
+.md-render th { background: var(--brand-bg-hover); font-weight: 600; }
+.md-render h1, .md-render h2, .md-render h3 { font-family: var(--brand-font-display); margin: 12px 0 6px; font-weight: 600; }
+.md-render h1 { font-size: 1.24em; } .md-render h2 { font-size: 1.12em; } .md-render h3 { font-size: 1.04em; }
+.md-render a { color: var(--brand-accent); text-decoration: underline; }
+
+/* Inline citation badges — embedded in markdown text */
+:deep(.cp-inline-cite) {
+  display: inline-block;
+  padding: 1px 6px;
+  font-size: 11px; font-weight: 600;
   font-family: var(--brand-font-body);
+  font-style: normal;
   border: 1px solid var(--brand-accent);
-  border-radius: 4px; background: none;
-  color: var(--brand-accent); cursor: pointer;
-  transition: background 200ms, color 200ms, transform 200ms;
+  border-radius: 3px;
+  color: var(--brand-accent);
+  cursor: pointer;
+  vertical-align: baseline;
+  margin: 0 1px;
+  transition: background 150ms, color 150ms;
   animation: citePopIn 350ms ease-out both;
 }
-.cp-cite:hover, .cp-cite.active { background: var(--brand-accent); color: #fff; }
+:deep(.cp-inline-cite:hover) {
+  background: var(--brand-accent);
+  color: #fff;
+}
 .cp-cite-pop { margin-top: 6px; }
 .cp-cite-card {
   max-width: 340px;
@@ -429,7 +685,8 @@ watch(() => messages.value.length, () => scrollToBottom(true))
   font-family: var(--brand-font-display);
   line-height: 1.7;
   padding: 2px 0;
-  background: linear-gradient(transparent 60%, var(--brand-cite-highlight) 60%);
+  border-left: 3px solid var(--brand-accent);
+  padding-left: 10px;
 }
 
 /* #18: Scroll-to-bottom button */

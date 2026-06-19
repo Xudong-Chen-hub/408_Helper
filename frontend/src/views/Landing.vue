@@ -20,12 +20,9 @@ let observer: IntersectionObserver | null = null
 // ── Rain Physics Engine ──
 interface Drop { x: number; y: number; speed: number; len: number; opacity: number }
 interface Splash { x: number; y: number; vx: number; vy: number; life: number; size: number }
-interface Ripple { x: number; y: number; radius: number; life: number; maxR: number }
 
 let drops: Drop[] = []
 let splashes: Splash[] = []
-let ripples: Ripple[] = []
-let waterLevel = 0
 let rainRAF = 0
 let splashZones: { top: number; bottom: number; left: number; right: number }[] = []
 
@@ -104,22 +101,9 @@ function rainLoop(ctx: CanvasRenderingContext2D, w: number, h: number) {
       continue
     }
 
-    // Hit water surface or page bottom
-    const docHeight = document.body.scrollHeight
-    const waterY = docHeight - window.scrollY
-    const nearBottom = waterY < h + 60 && waterY > 0
-    const surfaceY = nearBottom ? (waterY - waterLevel * 0.6) : Math.max(h, docHeight)
-
-    if (d.y + d.len > surfaceY) {
-      if (nearBottom) {
-        waterLevel = Math.min(waterLevel + 0.08, 60)
-        if (waterLevel > 1.5) {
-          ripples.push({
-            x: d.x, y: surfaceY,
-            radius: 0, life: 1, maxR: 8 + Math.random() * 16,
-          })
-        }
-      }
+    // Remove drops that fall off the bottom of the screen
+    if (d.y > h) {
+      spawnSplash(d.x, h)
       drops.splice(i, 1)
       continue
     }
@@ -137,54 +121,6 @@ function rainLoop(ctx: CanvasRenderingContext2D, w: number, h: number) {
     ctx.arc(s.x, s.y, s.size * s.life, 0, Math.PI * 2)
     ctx.fill()
   }
-
-  // Draw & update ripples on water surface
-  const docH = document.body.scrollHeight
-  const waterY = docH - window.scrollY
-  const showWater = waterY < h + 80 && waterY > 0
-  const waterTop = waterY - waterLevel * 0.6
-
-  if (showWater && waterLevel > 1) {
-    // Water body — fills from surface down to bottom of canvas
-    const waterBottom = h + 40
-    const waterHeight = waterBottom - waterTop
-    const grad = ctx.createLinearGradient(0, waterTop, 0, waterBottom)
-    grad.addColorStop(0, 'rgba(130,175,135,0.08)')
-    grad.addColorStop(0.15, 'rgba(120,165,128,0.16)')
-    grad.addColorStop(0.5, 'rgba(105,150,115,0.28)')
-    grad.addColorStop(1, 'rgba(85,135,100,0.4)')
-    ctx.fillStyle = grad
-    ctx.fillRect(0, waterTop, w, waterHeight)
-
-    // Surface reflection line
-    ctx.strokeStyle = `rgba(180,215,185,${Math.min(waterLevel / 30, 0.5)})`
-    ctx.lineWidth = 1.5
-    ctx.beginPath()
-    for (let x = 0; x < w; x += 6) {
-      const wave = Math.sin(x * 0.03 + performance.now() * 0.002) * 2
-      if (x === 0) ctx.moveTo(x, waterTop + wave)
-      else ctx.lineTo(x, waterTop + wave)
-    }
-    ctx.stroke()
-  }
-
-  // Update & draw ripples
-  for (let i = ripples.length - 1; i >= 0; i--) {
-    const r = ripples[i]
-    r.radius += 1.2
-    r.life -= 0.035
-    if (r.life <= 0) { ripples.splice(i, 1); continue }
-    if (showWater) {
-      ctx.strokeStyle = `rgba(180,210,185,${r.life * 0.5})`
-      ctx.lineWidth = 1.2 * r.life
-      ctx.beginPath()
-      ctx.arc(r.x, waterTop, r.radius, 0, Math.PI * 2)
-      ctx.stroke()
-    }
-  }
-
-  // Slow evaporation
-  waterLevel = Math.max(0, waterLevel - 0.008)
 
   rainRAF = requestAnimationFrame(() => rainLoop(ctx, w, h))
 }
@@ -238,7 +174,7 @@ onUnmounted(() => {
 })
 
 function goToNotes() {
-  transitionStore.startGlow(() => router.push('/notes'))
+  transitionStore.startGlow(() => router.push({ path: '/notes', query: { fresh: '1' } }))
 }
 
 // Watch for glow — rain intensifies briefly then page unmounts naturally

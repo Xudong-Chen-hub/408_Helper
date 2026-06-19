@@ -1,15 +1,90 @@
 <script setup lang="ts">
-import { ref, watch, inject } from 'vue'
+import { ref, watch, inject, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import AddSourceModal from './AddSourceModal.vue'
 import { useToast } from '@/composables/useToast'
 import { documentsApi } from '@/api/documents'
 
-defineProps<{ noteId: string }>()
+const props = defineProps<{ noteId: string }>()
+const router = useRouter()
 
 // #1: Live stats injection
 const workStats = inject<{ sources: number; messages: number; studioFiles: number }>('workStats')
 const toggleSource = inject<() => void>('toggleSource')
 const toast = useToast()
+
+// Type mapping: backend file_type / source_type → frontend Source.type
+function mapType(raw: string | null): Source['type'] {
+  if (!raw) return 'txt'
+  const m: Record<string, Source['type']> = {
+    pdf: 'pdf', docx: 'docx', doc: 'docx', xlsx: 'xlsx', xls: 'xlsx', txt: 'txt',
+    manual: 'manual', web_search: 'web',
+  }
+  return m[raw] || 'txt'
+}
+
+function fmtRelative(iso: string | null): string {
+  if (!iso) return '之前'
+  const diff = Date.now() - new Date(iso).getTime()
+  if (diff < 60000) return '刚刚'
+  if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`
+  if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`
+  return `${Math.floor(diff / 86400000)} 天前`
+}
+
+// Prevent concurrent reloads
+let _reloading = false
+
+// Load document + its sources from backend when entering a notebook
+async function reloadSources() {
+  if (!props.noteId) return
+  // Skip if it's a local-only timestamp ID (createNote fallback)
+  if (/^\d{13}$/.test(props.noteId)) return
+  // Prevent concurrent calls
+  if (_reloading) return
+  _reloading = true
+
+  // Clear current list; we'll rebuild from backend
+  sources.value = []
+
+  try {
+    // Single API call: the document endpoint now includes its sources
+    const doc = await documentsApi.get(props.noteId)
+
+    // 1) Add the document itself as the primary source (skip empty placeholders)
+    if (doc.chunk_count > 0 || doc.file_path) {
+      sources.value.push({
+        id: doc.id,
+        name: doc.filename,
+        type: mapType(doc.file_type),
+        chars: doc.chunk_count * 500,
+        addedAt: fmtRelative(doc.created_at),
+        preview: `状态: ${doc.status} · 分块: ${doc.chunk_count}`,
+      })
+    }
+
+    // 2) Add associated sources (manual text, web search) — embedded in the response
+    if (doc.sources) {
+      for (const s of doc.sources) {
+        sources.value.push({
+          id: s.id,
+          name: s.title || '未命名来源',
+          type: mapType(s.source_type),
+          chars: s.content?.length || s.chunk_count * 500,
+          addedAt: fmtRelative(s.created_at),
+          preview: (s.content || '').slice(0, 80),
+        })
+      }
+    }
+  } catch (e) {
+    console.error('[reloadSources] 加载失败:', e)
+  } finally {
+    _reloading = false
+  }
+}
+
+onMounted(() => { reloadSources() })
+watch(() => props.noteId, () => { reloadSources() })
 
 interface Source {
   id: string; name: string; type: 'pdf' | 'docx' | 'xlsx' | 'txt' | 'web' | 'manual'
@@ -86,31 +161,9 @@ async function siSearch() {
     searchHistory.value.unshift(query)
     saveSearchHistory()
   }
-  const procId = Date.now().toString()
-  processingItems.value.push({ id: procId, name: `网页: ${query.slice(0, 25)}`, stage: '正在搜索…', progress: 20 })
   siQuery.value = ''
   showHistory.value = false
-
-  try {
-    const result = await documentsApi.webSearch({
-      query,
-      mode: siMode.value,
-      speed: siSpeed.value,
-    })
-    const p = processingItems.value.find(x => x.id === procId)
-    if (p) { p.progress = 100; p.stage = '就绪' }
-    setTimeout(() => {
-      processingItems.value = processingItems.value.filter(x => x.id !== procId)
-      sources.value.unshift({
-        id: result.id, name: result.title, type: 'web',
-        chars: result.content.length, addedAt: '刚刚', preview: result.content.slice(0, 80),
-      })
-      toast.success('来源添加成功')
-    }, 300)
-  } catch {
-    processingItems.value = processingItems.value.filter(x => x.id !== procId)
-    toast.error('搜索失败，请检查后端服务')
-  }
+  toast.info('联网搜索功能暂不可用，敬请期待')
 }
 
 // #11: Panel-level drag-drop
@@ -150,6 +203,8 @@ async function processUploadedFile(file: File) {
         preview: `状态: ${doc.status} · 分块: ${doc.chunk_count}`,
       })
       toast.success(`${file.name} 上传成功`)
+      // Navigate to the new document so Community panel binds to the correct noteId
+      router.replace({ path: `/work/${doc.id}`, query: { title: doc.filename } })
     }, 300)
   } catch {
     processingItems.value = processingItems.value.filter(x => x.id !== procId)
@@ -157,14 +212,26 @@ async function processUploadedFile(file: File) {
   }
 }
 
-function addSource(s: { id: string; name: string; type: Source['type']; chars: number }) {
-  const procId = Date.now().toString()
-  processingItems.value.push({ id: procId, name: s.name, stage: '正在添加…', progress: 20 })
+// UUID pattern for validating backend document IDs
+const UUID_RE = /^[0-9a-f]{8,}$/
+
+function addSource(s: { id: string; name: string; type: Source['type']; chars: number; file?: File }) {
   showAddModal.value = false
 
-  // If it's a manual text, call the text source API
+  // Guard: only sync to backend if noteId is a real UUID (not a timestamp fallback)
+  const canSync = UUID_RE.test(props.noteId)
+
+  // If it's a manual text
   if (s.type === 'manual') {
-    documentsApi.addText({ title: s.name, content: s.name })
+    if (!canSync) {
+      // Local-only: backend won't accept this document_id
+      sources.value.unshift({ ...s, addedAt: '刚刚', preview: genPreview(s.chars, s.type) })
+      toast.info('文本来源已添加（刷新后可能丢失，请先上传文档再添加来源）')
+      return
+    }
+    const procId = Date.now().toString()
+    processingItems.value.push({ id: procId, name: s.name, stage: '正在添加…', progress: 20 })
+    documentsApi.addText({ title: s.name, content: (s as any).content || s.name, document_id: props.noteId })
       .then(result => {
         const p = processingItems.value.find(x => x.id === procId)
         if (p) { p.progress = 100; p.stage = '就绪' }
@@ -180,16 +247,21 @@ function addSource(s: { id: string; name: string; type: Source['type']; chars: n
       })
       .catch(() => {
         processingItems.value = processingItems.value.filter(x => x.id !== procId)
-        // Fallback to local
         sources.value.unshift({ ...s, addedAt: '刚刚', preview: genPreview(s.chars, s.type) })
         toast.success(`${s.name} 已添加 (本地)`)
       })
-  } else {
-    // File-based — already uploaded via processUploadedFile, just track
-    sources.value.unshift({ ...s, addedAt: '刚刚', preview: genPreview(s.chars, s.type) })
-    processingItems.value = processingItems.value.filter(x => x.id !== procId)
-    toast.success(`${s.name} 已添加`)
+    return
   }
+
+  // File upload — go through real API
+  if (s.file) {
+    processUploadedFile(s.file)
+    return
+  }
+
+  // Fallback (no file object — shouldn't happen normally)
+  sources.value.unshift({ ...s, addedAt: '刚刚', preview: genPreview(s.chars, s.type) })
+  toast.success(`${s.name} 已添加`)
 }
 
 // #9: Select source

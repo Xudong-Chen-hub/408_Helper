@@ -1,25 +1,28 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, nextTick, onMounted, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { usePrefsStore } from '@/stores/prefs'
 import { documentsApi, type DocRecord } from '@/api/documents'
 import LoginModal from '@/components/LoginModal.vue'
+import RegisterModal from '@/components/RegisterModal.vue'
 import logoUrl from '@/assets/logo.svg'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 const prefs = usePrefsStore()
 const showShortcuts = ref(false)
 
 const showLogin = ref(false)
+const showRegister = ref(false)
 const searchQuery = ref('')
 const darkMode = ref(false)
 const activeNav = ref<'all' | 'starred' | 'settings'>('all')
 const loadingDocs = ref(false)
 
 interface NoteItem {
-  id: string; title: string; conversations: number
+  id: string; title: string; conversations: number; messages: number
   updatedAt: string; docType: string; starred: boolean; preview: string
 }
 
@@ -29,7 +32,8 @@ function mapDoc(d: DocRecord): NoteItem {
   return {
     id: d.id,
     title: d.filename,
-    conversations: 0,  // Phase 6 will fetch real counts
+    conversations: d.conversation_count || 0,
+    messages: d.message_count || 0,
     updatedAt: d.created_at ? fmtRelative(d.created_at) : '未知',
     docType: d.file_type || 'txt',
     starred: loadStarred().includes(d.id),
@@ -66,8 +70,8 @@ async function fetchNotes() {
     // Keep local notes if backend is unreachable
     if (notes.value.length === 0) {
       notes.value = [
-        { id: '1', title: '项目报告', conversations: 3, updatedAt: '昨天', docType: 'pdf', starred: true, preview: '本报告详细分析了2026年Q2的项目进展情况…' },
-        { id: '2', title: '合同法笔记', conversations: 12, updatedAt: '2小时前', docType: 'docx', starred: false, preview: '合同是平等主体之间设立、变更、终止民事权利义务关系的协议…' },
+        { id: '1', title: '项目报告', conversations: 1, messages: 6, updatedAt: '昨天', docType: 'pdf', starred: true, preview: '本报告详细分析了2026年Q2的项目进展情况…' },
+        { id: '2', title: '合同法笔记', conversations: 1, messages: 24, updatedAt: '2小时前', docType: 'docx', starred: false, preview: '合同是平等主体之间设立、变更、终止民事权利义务关系的协议…' },
       ]
     }
   } finally {
@@ -101,11 +105,16 @@ function startRename(id: string) {
     input?.select()
   })
 }
-function confirmRename() {
+async function confirmRename() {
   if (!renamingNoteId.value || !renameText.value.trim()) return
-  const note = notes.value.find(n => n.id === renamingNoteId.value)
-  if (note) note.title = renameText.value.trim()
+  const id = renamingNoteId.value
+  const newName = renameText.value.trim()
+  // Update local state immediately for responsiveness
+  const note = notes.value.find(n => n.id === id)
+  if (note) note.title = newName
   renamingNoteId.value = null
+  // Persist to backend
+  try { await documentsApi.rename(id, newName) } catch { /* ignore */ }
 }
 async function deleteNote(id: string) {
   try { await documentsApi.delete(id) } catch { /* ignore if backend unreachable */ }
@@ -133,40 +142,31 @@ function goToWork(noteId: string, title: string) {
   router.push({ path: `/work/${noteId}`, query: { title } })
 }
 
-function onCardMove(e: MouseEvent) {
-  const card = e.currentTarget as HTMLElement
-  const rect = card.getBoundingClientRect()
-  const x = (e.clientX - rect.left) / rect.width - 0.5
-  const y = (e.clientY - rect.top) / rect.height - 0.5
-  card.style.setProperty('--tilt-x', (y * 14).toFixed(1))
-  card.style.setProperty('--tilt-y', (x * -14).toFixed(1))
-}
-function onCardLeave(e: MouseEvent) {
-  const card = e.currentTarget as HTMLElement
-  card.style.setProperty('--tilt-x', '0')
-  card.style.setProperty('--tilt-y', '0')
-  pressingCardId.value = null
-}
-
 async function createNote() {
-  // Create a tiny placeholder file to register a document
-  const blob = new Blob([''], { type: 'text/plain' })
-  const file = new File([blob], '未命名的笔记.txt', { type: 'text/plain' })
   try {
-    const doc = await documentsApi.upload(file)
+    const doc = await documentsApi.create('未命名的笔记')
     goToWork(doc.id, doc.filename)
   } catch {
     // Fallback: create local-only note if backend is down
     const id = Date.now().toString()
     notes.value.unshift({
-      id, title: '未命名的笔记', conversations: 0,
+      id, title: '未命名的笔记', conversations: 0, messages: 0,
       updatedAt: '刚刚', docType: 'txt', starred: false, preview: '',
     })
     goToWork(id, '未命名的笔记')
   }
 }
 
-onMounted(() => { fetchNotes() })
+onMounted(() => {
+  // If coming from Landing page, force fresh session (clear old auth)
+  if (route.query.fresh === '1') {
+    auth.logout()
+    router.replace({ path: '/notes' })  // clean URL
+  }
+  if (auth.isAuthenticated) fetchNotes()
+})
+// When user logs in/registers, reload notes for the new account
+watch(() => auth.isAuthenticated, (loggedIn) => { if (loggedIn) fetchNotes() })
 
 function toggleDark() {
   darkMode.value = !darkMode.value
@@ -184,7 +184,8 @@ if (savedDark === '1') {
 
 <template>
   <div class="notes-app">
-    <LoginModal v-if="showLogin" @close="showLogin = false" />
+    <LoginModal v-if="showLogin" @close="showLogin = false" @switch-to-register="showLogin = false; showRegister = true" />
+    <RegisterModal v-if="showRegister" @close="showRegister = false" @switch-to-login="showRegister = false; showLogin = true" />
 
     <!-- Sidebar -->
     <aside class="sidebar">
@@ -195,9 +196,9 @@ if (savedDark === '1') {
         </router-link>
 
         <div class="sb-user" v-if="auth.user">
-          <div class="sb-avatar">{{ auth.user.name.charAt(0) }}</div>
+          <div class="sb-avatar">{{ (auth.user.username || '?').charAt(0) }}</div>
           <div class="sb-user-info">
-            <span class="sb-user-name">{{ auth.user.name }}</span>
+            <span class="sb-user-name">{{ auth.user.username }}</span>
             <span class="sb-user-email">{{ auth.user.email }}</span>
           </div>
         </div>
@@ -360,8 +361,7 @@ if (savedDark === '1') {
             @click="goToWork(note.id, note.title)"
             @mousedown="pressingCardId = note.id"
             @mouseup="pressingCardId = null"
-            @mousemove="onCardMove"
-            @mouseleave="onCardLeave"
+            @mouseleave="pressingCardId = null"
           >
             <div class="note-card-top">
               <!-- Inline rename or title -->
@@ -394,7 +394,7 @@ if (savedDark === '1') {
               <!-- P1a: Content preview -->
               <p v-if="note.preview" class="note-preview">{{ note.preview }}</p>
               <p class="note-summary">
-                共 {{ note.conversations }} 轮对话 · {{ note.docType.toUpperCase() }}
+                共 {{ Math.floor(note.messages / 2) }} 轮对话 · {{ note.docType.toUpperCase() }}
               </p>
             </div>
             <div class="note-card-foot">
@@ -952,7 +952,6 @@ kbd {
   border-radius: 10px;
   background: var(--brand-bg-surface);
   cursor: pointer;
-  transform: perspective(800px) rotateX(calc(var(--tilt-x, 0) * 1deg)) rotateY(calc(var(--tilt-y, 0) * 1deg));
   transition: box-shadow 300ms ease-out,
               border-color 300ms ease-out,
               transform 120ms ease-out;
@@ -969,10 +968,11 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
   .note-card { opacity: 1; animation: none; }
 }
-/* P0: Pressed state — uses filter to avoid clashing with tilt transform */
+/* P0: Pressed state */
 .note-card.pressing {
   filter: brightness(0.94);
-  transition: filter 80ms ease-in;
+  transform: scale(0.98);
+  transition: filter 80ms ease-in, transform 80ms ease-in;
 }
 .note-card:hover {
   box-shadow: 0 12px 40px rgba(27,29,26,0.08);

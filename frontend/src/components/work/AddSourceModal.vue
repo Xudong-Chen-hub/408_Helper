@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
-interface Src { id: string; name: string; type: 'pdf'|'docx'|'xlsx'|'txt'|'web'|'manual'; chars: number }
+interface Src { id: string; name: string; type: 'pdf'|'docx'|'xlsx'|'txt'|'web'|'manual'; chars: number; file?: File; content?: string }
 const emit = defineEmits<{ close: []; addSource: [s: Src] }>()
 function emitSource(s: Src) { emit('addSource', s) }
 
@@ -11,7 +11,8 @@ const isDragging = ref(false)
 function processFile(file: File) {
   const ext = file.name.split('.').pop()?.toLowerCase() || ''
   const m: Record<string,Src['type']> = { pdf:'pdf',docx:'docx',doc:'docx',xlsx:'xlsx',xls:'xlsx',txt:'txt' }
-  emitSource({ id: Date.now().toString(), name: file.name, type: m[ext] || 'txt', chars: Math.floor(file.size*0.3) })
+  // Pass the actual File object so SourcePanel can do real upload
+  emitSource({ id: Date.now().toString(), name: file.name, type: m[ext] || 'txt', chars: Math.floor(file.size*0.3), file })
 }
 
 // Search
@@ -30,7 +31,9 @@ const speeds = [
 ]
 function doSearch() {
   if (!searchQuery.value.trim()) return
-  emitSource({ id: Date.now().toString(), name: `网页: ${searchQuery.value.slice(0,25)}`, type:'web', chars:800 })
+  // inform the caller that web search is disabled
+  searchQuery.value = ''
+  alert('联网搜索功能暂不可用，敬请期待')
 }
 
 // Text paste
@@ -39,7 +42,7 @@ const textContent = ref('')
 const textTitle = ref('')
 function pasteText() {
   if (!textContent.value.trim()) return
-  emitSource({ id: Date.now().toString(), name: textTitle.value.trim()||'文本来源', type:'manual', chars:textContent.value.length })
+  emitSource({ id: Date.now().toString(), name: textTitle.value.trim()||'文本来源', type:'manual', chars:textContent.value.length, content: textContent.value })
 }
 </script>
 

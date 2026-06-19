@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, inject, watch, onMounted } from 'vue'
+import { ref, inject, watch, onMounted, computed } from 'vue'
 import { useToast } from '@/composables/useToast'
 import { studioApi, type StudioTask } from '@/api/studio'
+import MindmapTree from './MindmapTree.vue'
 
 const props = defineProps<{ noteId: string }>()
 
@@ -13,6 +14,12 @@ interface StudioFile {
   id: string; name: string; type: 'audio' | 'mindmap' | 'ppt'
   createdAt: string; status: 'done' | 'generating'
   progress?: number; eta?: string
+  audioUrl?: string
+  mindmapData?: { topic: string; children?: MindmapNode[] }
+}
+interface MindmapNode {
+  topic: string
+  children?: MindmapNode[]
 }
 const files = ref<StudioFile[]>([])
 
@@ -52,11 +59,21 @@ async function generate(type: 'audio' | 'mindmap' | 'ppt') {
 
 async function fetchFiles() {
   try {
-    const result = await studioApi.files()
-    files.value = result.tasks.map((t: StudioTask) => ({
-      id: t.id, name: namesForType(t.task_type), type: t.task_type as 'audio' | 'mindmap' | 'ppt',
-      createdAt: t.created_at ? fmtRelative(t.created_at) : '未知', status: t.status as 'done' | 'generating',
-    }))
+    const result = await studioApi.files(props.noteId)
+    files.value = result.tasks.map((t: StudioTask) => {
+      const f: StudioFile = {
+        id: t.id, name: namesForType(t.task_type), type: t.task_type as 'audio' | 'mindmap' | 'ppt',
+        createdAt: t.created_at ? fmtRelative(t.created_at) : '未知', status: t.status as 'done' | 'generating',
+      }
+      // Parse mindmap JSON if available
+      if (t.task_type === 'mindmap' && t.output_path) {
+        try { f.mindmapData = JSON.parse(t.output_path) } catch { /* not JSON */ }
+      }
+      if (t.task_type === 'audio' && t.output_path) {
+        f.audioUrl = t.output_path
+      }
+      return f
+    })
   } catch { /* ignore if backend down */ }
 }
 
@@ -72,6 +89,7 @@ function fmtRelative(iso: string): string {
 }
 
 onMounted(() => { fetchFiles() })
+watch(() => props.noteId, () => { fetchFiles() })
 
 // #30: Process queue sequentially
 async function processQueue() {
@@ -103,10 +121,19 @@ async function processQueue() {
   }, 300)
 
   try {
-    await studioApi.generate(type)
+    const result = await studioApi.generate(type, undefined, props.noteId)
     clearInterval(timer)
     const f = files.value.find(x => x.id === fileId)
-    if (f) { f.status = 'done'; f.createdAt = '刚刚'; f.progress = 100; f.eta = undefined }
+    if (f) {
+      f.status = 'done'; f.createdAt = '刚刚'; f.progress = 100; f.eta = undefined
+      // Store mindmap JSON data for rendering
+      if (type === 'mindmap' && result.output_path) {
+        try { f.mindmapData = JSON.parse(result.output_path) } catch { /* not JSON */ }
+      }
+      if (type === 'audio' && result.output_path) {
+        f.audioUrl = result.output_path
+      }
+    }
     toast.success(`${names[type]} 已生成`)
   } catch {
     clearInterval(timer)
@@ -121,35 +148,86 @@ async function processQueue() {
 
 // #28: Audio player state
 const playingFileId = ref<string | null>(null)
+const audioRef = ref<HTMLAudioElement | null>(null)
 const audioProgress = ref(0)
-let audioTimer: ReturnType<typeof setInterval> | null = null
+const audioDuration = ref(0)
+const audioCurrentTime = ref(0)
+
 function toggleAudio(fileId: string) {
+  const f = files.value.find(x => x.id === fileId)
+  if (!f?.audioUrl) return
+
   if (playingFileId.value === fileId) {
+    audioRef.value?.pause()
     playingFileId.value = null
     audioProgress.value = 0
-    if (audioTimer) { clearInterval(audioTimer); audioTimer = null }
   } else {
     playingFileId.value = fileId
     audioProgress.value = 0
-    audioTimer = setInterval(() => {
-      audioProgress.value += 0.5
-      if (audioProgress.value >= 100) {
-        audioProgress.value = 100
-        playingFileId.value = null
-        if (audioTimer) { clearInterval(audioTimer); audioTimer = null }
-      }
-    }, 200)
+    const audio = audioRef.value
+    if (audio) {
+      audio.src = f.audioUrl
+      audio.play().catch(() => { /* autoplay blocked */ })
+    }
   }
+}
+
+function onAudioTimeUpdate() {
+  const a = audioRef.value
+  if (!a || !a.duration) return
+  audioCurrentTime.value = a.currentTime
+  audioProgress.value = (a.currentTime / a.duration) * 100
+}
+function onAudioLoaded() {
+  const a = audioRef.value
+  if (a) audioDuration.value = a.duration
+}
+function onAudioEnded() {
+  playingFileId.value = null
+  audioProgress.value = 0
+}
+
+function fmtTime(seconds: number): string {
+  const m = Math.floor(seconds / 60)
+  const s = Math.floor(seconds % 60)
+  return `${m}:${s.toString().padStart(2, '0')}`
 }
 
 // #29: Mindmap preview toggle
 const previewMindmapId = ref<string | null>(null)
+const previewMindmapData = computed(() => {
+  if (!previewMindmapId.value) return null
+  const f = files.value.find(x => x.id === previewMindmapId.value)
+  return f?.mindmapData ?? null
+})
+
+function downloadFile(f: StudioFile) {
+  if (f.audioUrl) {
+    const a = document.createElement('a')
+    a.href = f.audioUrl
+    a.download = `${f.name}.mp3`
+    a.click()
+  }
+}
 
 // #32: Share
 function shareFile(f: StudioFile) {
   navigator.clipboard.writeText(`Studio 文件: ${f.name}`).then(() => {
     toast.success('链接已复制')
   })
+}
+
+// Delete a Studio file
+async function deleteFile(f: StudioFile) {
+  try {
+    await studioApi.delete(f.id)
+    files.value = files.value.filter(x => x.id !== f.id)
+    if (playingFileId.value === f.id) playingFileId.value = null
+    if (previewMindmapId.value === f.id) previewMindmapId.value = null
+    toast.success(`已删除「${f.name}」`)
+  } catch {
+    toast.error('删除失败')
+  }
 }
 </script>
 
@@ -232,45 +310,42 @@ function shareFile(f: StudioFile) {
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="2"/><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/></svg>
           </button>
           <!-- #32: Download & Share -->
-          <button v-if="f.status === 'done'" class="st-file-dl" title="下载">
+          <button v-if="f.status === 'done'" class="st-file-dl" title="下载" @click="downloadFile(f)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           </button>
           <button v-if="f.status === 'done'" class="st-file-share" title="复制链接" @click="shareFile(f)">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
           </button>
+          <button v-if="f.status === 'done'" class="st-file-del" title="删除" @click="deleteFile(f)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          </button>
         </div>
       </div>
 
       <!-- #28: Audio player bar -->
+      <audio
+        ref="audioRef"
+        style="display:none"
+        @timeupdate="onAudioTimeUpdate"
+        @loadedmetadata="onAudioLoaded"
+        @ended="onAudioEnded"
+      />
       <div v-if="playingFileId" class="st-audio-bar">
-        <div class="st-audio-progress">
+        <div class="st-audio-progress" @click="(e) => { const a = audioRef; if (!a) return; const r = (e.clientX - (e.target as HTMLElement).getBoundingClientRect().left) / (e.target as HTMLElement).clientWidth; a.currentTime = r * a.duration }">
           <div class="st-audio-progress-fill" :style="{ width: audioProgress + '%' }" />
           <div class="st-audio-thumb" :style="{ left: audioProgress + '%' }" />
         </div>
-        <span class="st-audio-time">{{ Math.floor(audioProgress * 1.8) }}s / 3:00</span>
+        <span class="st-audio-time">{{ fmtTime(audioCurrentTime) }} / {{ fmtTime(audioDuration) }}</span>
       </div>
 
       <!-- #29: Mindmap preview -->
-      <div v-if="previewMindmapId" class="st-mindmap-preview">
+      <div v-if="previewMindmapId && previewMindmapData" class="st-mindmap-preview">
         <div class="st-mindmap-preview-header">
           <span>思维导图预览</span>
           <button @click="previewMindmapId = null">&times;</button>
         </div>
-        <div class="st-mindmap-placeholder">
-          <svg width="100%" height="140" viewBox="0 0 300 140" fill="none">
-            <circle cx="150" cy="70" r="22" fill="rgba(107,155,94,0.12)" stroke="var(--brand-accent)" stroke-width="1.5"/>
-            <text x="150" y="74" text-anchor="middle" font-size="10" fill="var(--brand-ink-primary)" font-family="sans-serif">主主题</text>
-            <line x1="130" y1="62" x2="80" y2="30" stroke="var(--brand-border)" stroke-width="1"/>
-            <line x1="128" y1="75" x2="50" y2="80" stroke="var(--brand-border)" stroke-width="1"/>
-            <line x1="130" y1="78" x2="80" y2="115" stroke="var(--brand-border)" stroke-width="1"/>
-            <line x1="170" y1="62" x2="220" y2="30" stroke="var(--brand-border)" stroke-width="1"/>
-            <line x1="172" y1="75" x2="250" y2="80" stroke="var(--brand-border)" stroke-width="1"/>
-            <circle cx="78" cy="28" r="14" fill="rgba(164,138,199,0.1)" stroke="#A48AC7" stroke-width="1"/>
-            <circle cx="48" cy="80" r="14" fill="rgba(123,158,199,0.1)" stroke="#7B9EC7" stroke-width="1"/>
-            <circle cx="78" cy="117" r="14" fill="rgba(212,131,106,0.1)" stroke="#D4836A" stroke-width="1"/>
-            <circle cx="222" cy="28" r="14" fill="rgba(107,155,94,0.1)" stroke="var(--brand-accent)" stroke-width="1"/>
-            <circle cx="252" cy="80" r="14" fill="rgba(164,138,199,0.1)" stroke="#A48AC7" stroke-width="1"/>
-          </svg>
+        <div class="st-mindmap-content">
+          <MindmapTree :node="previewMindmapData" />
         </div>
       </div>
     </div>
@@ -401,7 +476,7 @@ function shareFile(f: StudioFile) {
 /* File actions */
 .st-file-actions { display: flex; gap: 2px; flex-shrink: 0; opacity: 0; transition: opacity 150ms; }
 .st-file:hover .st-file-actions { opacity: 1; }
-.st-file-dl, .st-file-play, .st-file-share, .st-file-preview-btn {
+.st-file-dl, .st-file-play, .st-file-share, .st-file-preview-btn, .st-file-del {
   display: flex; align-items: center; justify-content: center;
   width: 28px; height: 28px; background: none; border: none;
   color: var(--brand-ink-secondary); cursor: pointer;
@@ -409,6 +484,9 @@ function shareFile(f: StudioFile) {
 }
 .st-file-dl:hover, .st-file-play:hover, .st-file-share:hover, .st-file-preview-btn:hover {
   background: var(--brand-bg-hover); color: var(--brand-accent);
+}
+.st-file-del:hover {
+  background: rgba(194,84,74,0.08); color: var(--brand-danger);
 }
 
 /* #28: Audio player bar */
@@ -457,8 +535,11 @@ function shareFile(f: StudioFile) {
   color: var(--brand-ink-secondary); cursor: pointer;
   line-height: 1; padding: 0 2px;
 }
-.st-mindmap-placeholder {
-  padding: 16px; display: flex; justify-content: center;
+.st-mindmap-content {
+  padding: 16px;
   background: var(--brand-bg-surface);
+  overflow-x: auto;
+  max-height: 400px;
+  overflow-y: auto;
 }
 </style>
