@@ -11,11 +11,9 @@ from app.db.file_store import save_upload, delete_upload
 from app.core.parser import parse_document
 from app.services.rag_service import index_document
 from app.models.document import Document, Source
-from app.models.conversation import Conversation, Message
-from app.api.auth import get_current_user_id
 from app.models.schemas import (
     DocumentOut, DocumentListOut,
-    TextSourceIn, WebSearchIn, SourceOut, SourceListOut,
+    TextSourceIn, WebSearchIn, SourceOut,
 )
 
 router = APIRouter(prefix="/api", tags=["documents"])
@@ -196,10 +194,9 @@ def delete_document(doc_id: str, db: Session = Depends(get_db), user_id: str = D
 
 @router.post("/sources/text", response_model=SourceOut)
 def add_text_source(body: TextSourceIn, db: Session = Depends(get_db)):
-    """Add a manually typed text source and index it for RAG."""
+    """Add a manually typed text source."""
     chunk_count = max(1, len(body.content) // 500)
     src = Source(
-        document_id=body.document_id,
         source_type="manual",
         title=body.title,
         content=body.content,
@@ -208,18 +205,6 @@ def add_text_source(body: TextSourceIn, db: Session = Depends(get_db)):
     db.add(src)
     db.commit()
     db.refresh(src)
-
-    # Index into ChromaDB so the LLM can retrieve this content
-    if body.document_id and body.content.strip():
-        from app.services.rag_service import append_to_index
-        try:
-            added = append_to_index(body.document_id, body.content, label=body.title)
-            src.chunk_count = added
-            db.commit()
-            db.refresh(src)
-        except Exception:
-            pass  # Indexing is best-effort; the source record is already saved
-
     return src
 
 
@@ -235,7 +220,6 @@ def add_web_source(body: WebSearchIn, db: Session = Depends(get_db)):
     )
     chunk_count = max(1, len(mock_content) // 500)
     src = Source(
-        document_id=body.document_id,
         source_type="web_search",
         title=f"网页: {body.query[:50]}",
         content=mock_content,
@@ -245,13 +229,3 @@ def add_web_source(body: WebSearchIn, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(src)
     return src
-
-
-@router.get("/sources")
-def list_sources(document_id: str | None = None, db: Session = Depends(get_db)):
-    """List sources, optionally filtered by document_id."""
-    q = db.query(Source)
-    if document_id:
-        q = q.filter(Source.document_id == document_id)
-    srcs = q.order_by(Source.created_at.desc()).all()
-    return {"sources": [SourceOut.model_validate(s).model_dump() for s in srcs]}
