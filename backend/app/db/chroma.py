@@ -1,11 +1,12 @@
 """
 ChromaDB client singleton and helper utilities.
 """
+from typing import Optional
 import chromadb
 from chromadb.config import Settings as ChromaSettings
 from app.config import settings
 
-_client: chromadb.PersistentClient | None = None
+_client: Optional[chromadb.PersistentClient] = None
 
 
 def get_chroma_client() -> chromadb.PersistentClient:

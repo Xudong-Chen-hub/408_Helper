@@ -24,6 +24,9 @@ class DocumentOut(BaseModel):
     chunk_count: int = 0
     status: str = "processing"
     created_at: datetime | None = None
+    conversation_count: int = 0
+    message_count: int = 0
+    sources: list["SourceOut"] = []
 
     class Config:
         from_attributes = True
@@ -38,12 +41,14 @@ class DocumentListOut(BaseModel):
 class TextSourceIn(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     content: str = Field(..., min_length=1)
+    document_id: str | None = None
 
 
 class WebSearchIn(BaseModel):
     query: str = Field(..., min_length=1, max_length=500)
     mode: str = Field(default="web")     # web / scholar
     speed: str = Field(default="fast")   # fast / deep
+    document_id: str | None = None
 
 
 class SourceOut(BaseModel):
@@ -57,6 +62,10 @@ class SourceOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class SourceListOut(BaseModel):
+    sources: list[SourceOut]
 
 
 # ── Conversations ──
@@ -115,6 +124,7 @@ class MessageListOut(BaseModel):
 # ── Studio ──
 class StudioGenerateIn(BaseModel):
     conversation_id: str | None = None
+    document_id: str | None = None
     task_type: str = Field(..., pattern="^(audio|mindmap|ppt)$")
 
 

@@ -6,10 +6,16 @@ from sqlalchemy.orm import Session
 
 from app.db.sqlite import get_db
 from app.models.conversation import Conversation, Message
+from pydantic import BaseModel, Field
+
 from app.models.schemas import (
     ConversationCreate, ConversationOut, ConversationListOut,
     MessageOut, MessageListOut,
 )
+
+
+class ConversationRename(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
 
 router = APIRouter(prefix="/api", tags=["conversations"])
 
@@ -45,6 +51,18 @@ def get_conversation(conv_id: str, db: Session = Depends(get_db)):
     conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    return conv
+
+
+@router.post("/conversations/{conv_id}/rename", response_model=ConversationOut)
+def rename_conversation(conv_id: str, body: ConversationRename, db: Session = Depends(get_db)):
+    """Rename a conversation."""
+    conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    conv.title = body.title
+    db.commit()
+    db.refresh(conv)
     return conv
 
 

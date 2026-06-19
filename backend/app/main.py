@@ -1,8 +1,10 @@
 """
 RAG-DocTalk — FastAPI application entry point.
 """
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from app.config import settings
 from app.db.sqlite import init_db
 
@@ -38,11 +40,18 @@ from app.api.documents import router as documents_router          # noqa: E402
 from app.api.conversations import router as conversations_router  # noqa: E402
 from app.api.chat import router as chat_router                    # noqa: E402
 from app.api.studio import router as studio_router                # noqa: E402
+from app.api.auth import router as auth_router                    # noqa: E402
 
+app.include_router(auth_router)
 app.include_router(documents_router)
 app.include_router(conversations_router)
 app.include_router(chat_router)
 app.include_router(studio_router)
+
+# Serve generated static files (audio .mp3, etc.)
+_static_dir = os.path.join(os.path.dirname(__file__), "..", "static")
+if os.path.isdir(_static_dir):
+    app.mount("/static", StaticFiles(directory=_static_dir), name="static")
 
 
 @app.get("/api/health")

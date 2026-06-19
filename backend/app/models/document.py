@@ -19,6 +19,7 @@ class Document(Base):
     __tablename__ = "documents"
 
     id = Column(String, primary_key=True, default=_new_id)
+    user_id = Column(String, nullable=False, default="")  # FK to users.id
     filename = Column(String, nullable=False)
     file_type = Column(String, nullable=True)   # pdf / txt / docx
     file_path = Column(String, nullable=True)   # server storage path

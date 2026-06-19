@@ -11,10 +11,8 @@ sqlalchemy>=2.0.36
 PyMuPDF>=1.25.0
 python-docx>=1.1.0
 
-# Embedding & RAG
-sentence-transformers>=3.3.0
-langchain>=0.3.0
-langchain-text-splitters>=0.3.0
+# LLM & Embedding (OpenAI-compatible SDK)
+openai>=1.0.0
 
 # Auth
 python-jose[cryptography]>=3.3.0
@@ -26,6 +24,9 @@ httpx>=0.28.0
 
 # Environment
 python-dotenv>=1.0.0
+
+# TTS (Edge TTS — free, no API key needed)
+edge-tts>=6.1.0
 
 # Task Queue (optional, Phase 7)
 # celery>=5.4.0

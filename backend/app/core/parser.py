@@ -38,14 +38,37 @@ def _parse_pdf(file_path: str) -> str:
 
 
 def _parse_docx(file_path: str) -> str:
-    """Extract text from Word document using python-docx."""
+    """Extract text from Word document using python-docx (paragraphs + tables)."""
     from docx import Document as DocxDocument
 
     doc = DocxDocument(file_path)
     text_parts: list[str] = []
+
+    # Paragraphs
     for para in doc.paragraphs:
         if para.text.strip():
             text_parts.append(para.text)
+
+    # Tables — many .docx files lay out content in tables
+    for table in doc.tables:
+        for row in table.rows:
+            row_texts: list[str] = []
+            for cell in row.cells:
+                cell_text = cell.text.strip()
+                if cell_text:
+                    row_texts.append(cell_text)
+            if row_texts:
+                text_parts.append(" | ".join(row_texts))
+
+    # Headers & footers
+    for section in doc.sections:
+        for hdr in (section.header, section.footer):
+            if hdr is None:
+                continue
+            for para in hdr.paragraphs:
+                if para.text.strip():
+                    text_parts.append(para.text)
+
     return "\n".join(text_parts)
 
 
